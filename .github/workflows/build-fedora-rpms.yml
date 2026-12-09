@@ -28,10 +28,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
     outputs:
-      built: ${{ steps.result.outputs.built }}
+      needs_build: ${{ steps.result.outputs.needs_build }}
+      ws_evr: ${{ steps.result.outputs.ws_evr }}
+      dt_evr: ${{ steps.result.outputs.dt_evr }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check upstream Fedora Plasma EVRs
+        env:
+          FORCE_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.force) || github.event_name == 'push' }}
+          FEDORA_RELEASE: '45'
+          REPO_OWNER: 'lavx'
+          REPO_NAME: 'plasma-mirror-panel-rpm'
+        run: |
+          mkdir -p _check_out
+          docker run --rm \
+            -v "${PWD}:/work:ro" \
+            -v "${PWD}/_check_out:/out" \
+            -e FORCE_BUILD \
+            -e FEDORA_RELEASE \
+            -e REPO_OWNER \
+            -e REPO_NAME \
+            quay.io/fedora/fedora:45 \
+            bash /work/scripts/check-upstream.sh
+
+      - name: Read check result
+        id: result
+        run: |
+          cat _check_out/check.env >> "${GITHUB_OUTPUT}"
+
+  build:
+    needs: check
+    if: needs.check.outputs.needs_build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        pkg:
+          - plasma-workspace
+          - plasma-desktop
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,11 +80,52 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
           df -h
 
-      - name: Build and sign Fedora 45 RPM repository in container
+      - name: Restore ccache for ${{ matrix.pkg }}
+        uses: actions/cache@v4
+        with:
+          path: _ccache
+          key: ccache-f45-${{ matrix.pkg }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-f45-${{ matrix.pkg }}-
+
+      - name: Build ${{ matrix.pkg }} RPMs with ccache
+        run: |
+          mkdir -p _ccache _build_out
+          docker run --rm \
+            -v "${PWD}:/work:ro" \
+            -v "${PWD}/_ccache:/ccache" \
+            -v "${PWD}/_build_out:/out" \
+            quay.io/fedora/fedora:45 \
+            bash /work/scripts/build-pkg.sh "${{ matrix.pkg }}"
+          sudo chown -R "$(id -u):$(id -g)" _ccache _build_out
+
+      - name: Upload built RPMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpms-${{ matrix.pkg }}
+          path: _build_out/rpms/*.rpm
+          retention-days: 1
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built RPM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rpms-*
+          path: _unsigned_rpms
+          merge-multiple: true
+
+      - name: Sign RPMs and generate Pages DNF repository
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-          FORCE_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.force) || github.event_name == 'push' }}
+          UPSTREAM_WS_EVR: ${{ needs.check.outputs.ws_evr }}
+          UPSTREAM_DT_EVR: ${{ needs.check.outputs.dt_evr }}
           FEDORA_RELEASE: '45'
           REPO_OWNER: 'lavx'
           REPO_NAME: 'plasma-mirror-panel-rpm'
@@ -53,30 +133,26 @@ jobs:
           mkdir -p _pages_out
           docker run --rm \
             -v "${PWD}:/work:ro" \
+            -v "${PWD}/_unsigned_rpms:/in/rpms:ro" \
             -v "${PWD}/_pages_out:/out" \
             -e GPG_PRIVATE_KEY \
             -e GPG_PASSPHRASE \
-            -e FORCE_BUILD \
+            -e UPSTREAM_WS_EVR \
+            -e UPSTREAM_DT_EVR \
             -e FEDORA_RELEASE \
             -e REPO_OWNER \
             -e REPO_NAME \
             quay.io/fedora/fedora:45 \
-            bash /work/scripts/build-repo.sh
-
-      - name: Read build status
-        id: result
-        run: |
-          cat _pages_out/build-status.env >> "${GITHUB_OUTPUT}"
+            bash /work/scripts/sign-and-publish.sh
+          sudo chown -R "$(id -u):$(id -g)" _pages_out
 
       - name: Upload Pages artifact
-        if: steps.result.outputs.built == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _pages_out/site
 
   deploy:
-    needs: build
-    if: needs.build.outputs.built == 'true'
+    needs: publish
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

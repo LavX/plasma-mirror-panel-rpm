@@ -5,8 +5,9 @@ Automated, GPG-signed Fedora 45 RPM builds of `plasma-workspace` and `plasma-des
 ## How It Works
 
 1. A scheduled GitHub Actions workflow runs daily inside `quay.io/fedora/fedora:45`.
-2. It queries Fedora's `updates-source` / `fedora-source` repositories for the latest `plasma-workspace` and `plasma-desktop` source EVRs and compares them against the published `manifest.json`.
-3. When Fedora ships a new Plasma version, the workflow downloads the official SRPMs, applies the patches in `patches/`, bumps `Release` to `<base>.1.mirror.fc45`, rebuilds the binary RPMs, signs every RPM and `repodata/repomd.xml`, and publishes the DNF repository to GitHub Pages.
+2. The `check` job queries Fedora's `updates-source` / `fedora-source` repositories for the latest `plasma-workspace` and `plasma-desktop` source EVRs and compares them against the published `manifest.json`.
+3. When Fedora ships a new Plasma version, parallel `build` jobs compile `plasma-workspace` and `plasma-desktop` simultaneously with `ccache` (`actions/cache@v4`), applying the patches in `patches/` and bumping `Release` to `<base>.1.mirror.fc45`.
+4. The isolated `publish` job signs every binary RPM and `repodata/repomd.xml` with the repository GPG key, verifies every signature, and deploys the DNF repository to GitHub Pages.
 
 ## Install on Fedora 45
 

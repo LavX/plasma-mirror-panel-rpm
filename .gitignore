@@ -1,3 +1,7 @@
 _pages_out/
+_check_out/
+_build_out/
+_unsigned_rpms/
+_ccache/
 *.rpm
 !.gitignore

@@ -4,17 +4,16 @@ set -euo pipefail
 FEDORA_RELEASE="${FEDORA_RELEASE:-45}"
 REPO_OWNER="${REPO_OWNER:-lavx}"
 REPO_NAME="${REPO_NAME:-plasma-mirror-panel-rpm}"
-FORCE_BUILD="${FORCE_BUILD:-false}"
+UPSTREAM_WS_EVR="${UPSTREAM_WS_EVR:?UPSTREAM_WS_EVR must be set}"
+UPSTREAM_DT_EVR="${UPSTREAM_DT_EVR:?UPSTREAM_DT_EVR must be set}"
 
-WORK_DIR="${WORK_DIR:-/work}"
+IN_DIR="${IN_DIR:-/in/rpms}"
 OUT_DIR="${OUT_DIR:-/out}"
 SITE_DIR="${OUT_DIR}/site"
 ARCH_DIR="${SITE_DIR}/fedora/${FEDORA_RELEASE}/x86_64"
 PAGES_BASE_URL="https://${REPO_OWNER}.github.io/${REPO_NAME}"
-MANIFEST_URL="${PAGES_BASE_URL}/fedora/${FEDORA_RELEASE}/x86_64/manifest.json"
 KEY_FILENAME="RPM-GPG-KEY-${REPO_OWNER}-plasma-mirror"
 
-TOPDIR="/tmp/rpmbuild"
 GNUPG_TMP="/tmp/gnupg"
 PASS_TMP="/tmp/gpg-pass"
 
@@ -24,125 +23,20 @@ cleanup() {
     rm -rf "${GNUPG_TMP}"
   fi
   rm -f "${PASS_TMP}" /root/.rpmmacros
-  rm -rf "${TOPDIR}"
 }
 trap cleanup EXIT
 
-mkdir -p "${OUT_DIR}"
-
-echo "=== Installing RPM build and signing prerequisites ==="
-dnf -y -q install \
-  dnf5-plugins \
-  rpm-build \
-  rpmdevtools \
-  rpm-sign \
-  gnupg2 \
-  createrepo_c \
-  python3 \
-  curl
-
-DNF_REPOS=(--disablerepo='*' --enablerepo='fedora,updates,fedora-source,updates-source')
-
-echo "=== Querying upstream Fedora ${FEDORA_RELEASE} Plasma source EVRs ==="
-dnf -q "${DNF_REPOS[@]}" makecache --refresh >/dev/null
-UPSTREAM_WS_EVR="$(dnf -q "${DNF_REPOS[@]}" repoquery --latest-limit=1 --qf '%{version}-%{release}\n' plasma-workspace.src | head -n 1 | tr -d '[:space:]')"
-UPSTREAM_DT_EVR="$(dnf -q "${DNF_REPOS[@]}" repoquery --latest-limit=1 --qf '%{version}-%{release}\n' plasma-desktop.src | head -n 1 | tr -d '[:space:]')"
-
-if [[ -z "${UPSTREAM_WS_EVR}" || -z "${UPSTREAM_DT_EVR}" ]]; then
-  echo "Failed to resolve upstream EVRs (ws='${UPSTREAM_WS_EVR}', dt='${UPSTREAM_DT_EVR}')" >&2
-  exit 1
-fi
-
-echo "Upstream plasma-workspace: ${UPSTREAM_WS_EVR}"
-echo "Upstream plasma-desktop:   ${UPSTREAM_DT_EVR}"
-
-if [[ "${FORCE_BUILD}" != "true" ]]; then
-  if curl -fsSL "${MANIFEST_URL}" -o /tmp/live-manifest.json 2>/dev/null; then
-    LIVE_MATCH="$(python3 - <<'PY' "${UPSTREAM_WS_EVR}" "${UPSTREAM_DT_EVR}"
-import json, sys
-try:
-    m = json.load(open("/tmp/live-manifest.json"))
-    print("true" if (m.get("plasma_workspace") == sys.argv[1] and m.get("plasma_desktop") == sys.argv[2]) else "false")
-except Exception:
-    print("false")
-PY
-)"
-    rm -f /tmp/live-manifest.json
-    if [[ "${LIVE_MATCH}" == "true" ]]; then
-      echo "Published repo already matches upstream (${UPSTREAM_WS_EVR}, ${UPSTREAM_DT_EVR}); skipping rebuild."
-      printf 'built=false\n' > "${OUT_DIR}/build-status.env"
-      exit 0
-    fi
-  else
-    echo "No existing live manifest at ${MANIFEST_URL}; proceeding with build."
-  fi
-fi
-
 if [[ -z "${GPG_PRIVATE_KEY:-}" || -z "${GPG_PASSPHRASE:-}" ]]; then
-  echo "GPG_PRIVATE_KEY and GPG_PASSPHRASE must be set when building packages." >&2
+  echo "GPG_PRIVATE_KEY and GPG_PASSPHRASE must be set." >&2
   exit 1
 fi
+
+echo "=== Installing signing and createrepo tools ==="
+dnf -y -q install rpm-sign gnupg2 createrepo_c python3
 
 rm -rf "${SITE_DIR}"
-mkdir -p "${ARCH_DIR}" "${TOPDIR}"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,SRPMS-upstream}
-
-echo "=== Installing build dependencies ==="
-dnf -y "${DNF_REPOS[@]}" builddep plasma-workspace plasma-desktop
-
-echo "=== Downloading upstream SRPMs ==="
-dnf download --source --destdir="${TOPDIR}/SRPMS-upstream" \
-  "${DNF_REPOS[@]}" plasma-workspace plasma-desktop
-
-rpm -ivh --define "_topdir ${TOPDIR}" "${TOPDIR}/SRPMS-upstream/"*.src.rpm
-cp -f "${WORK_DIR}/patches/"*.patch "${TOPDIR}/SOURCES/"
-
-echo "=== Injecting panel mirroring patches into specs ==="
-python3 - <<'PY' "${TOPDIR}/SPECS"
-from pathlib import Path
-import re
-import sys
-
-specs_dir = Path(sys.argv[1])
-
-def patch_spec(spec_name: str, patch_filename: str, anchor_pattern: str) -> None:
-    path = specs_dir / spec_name
-    text = path.read_text()
-    text, n_rel = re.subn(
-        r'^(Release:\s*)([^\s%]+)(%\{\?dist\}.*)$',
-        r'\g<1>\g<2>.1.mirror\g<3>',
-        text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if n_rel != 1:
-        raise RuntimeError(f"Failed to update Release in {spec_name}")
-
-    patch_line = f"Patch900:       {patch_filename}\n"
-    if patch_line not in text:
-        matches = list(re.finditer(anchor_pattern, text, flags=re.MULTILINE))
-        if not matches:
-            raise RuntimeError(f"Anchor {anchor_pattern!r} not found in {spec_name}")
-        pos = matches[-1].end()
-        text = text[:pos] + "\n" + patch_line.rstrip("\n") + text[pos:]
-    path.write_text(text)
-
-patch_spec("plasma-workspace.spec", "plasma-workspace-panel-mirror.patch", r'^(?:Patch\d+|Source\d+):.*$')
-patch_spec("plasma-desktop.spec", "plasma-desktop-panel-mirror.patch", r'^(?:Patch\d+|Source\d+):.*$')
-PY
-
-echo "=== Building plasma-workspace RPMs ==="
-rpmbuild -bb --nocheck \
-  --define "_topdir ${TOPDIR}" \
-  --define "debug_package %{nil}" \
-  "${TOPDIR}/SPECS/plasma-workspace.spec"
-
-echo "=== Building plasma-desktop RPMs ==="
-rpmbuild -bb --nocheck \
-  --define "_topdir ${TOPDIR}" \
-  --define "debug_package %{nil}" \
-  "${TOPDIR}/SPECS/plasma-desktop.spec"
-
-find "${TOPDIR}/RPMS" -name '*.rpm' -exec cp -v {} "${ARCH_DIR}/" \;
+mkdir -p "${ARCH_DIR}"
+cp -v "${IN_DIR}"/*.rpm "${ARCH_DIR}/"
 
 echo "=== Configuring GPG signing environment ==="
 rm -rf "${GNUPG_TMP}" "${PASS_TMP}"
@@ -272,5 +166,4 @@ sudo dnf upgrade --refresh 'plasma-*' 'kwin*' 'libplasma*'</pre>
 """)
 PY
 
-printf 'built=true\n' > "${OUT_DIR}/build-status.env"
-echo "=== Build and signing completed successfully ==="
+echo "=== Signing and Pages site generation completed ==="
