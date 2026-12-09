@@ -89,12 +89,15 @@ jobs:
             ccache-f45-${{ matrix.pkg }}-
 
       - name: Build ${{ matrix.pkg }} RPMs with ccache
+        env:
+          BUILD_REV: ${{ github.run_number }}
         run: |
           mkdir -p _ccache _build_out
           docker run --rm \
             -v "${PWD}:/work:ro" \
             -v "${PWD}/_ccache:/ccache" \
             -v "${PWD}/_build_out:/out" \
+            -e BUILD_REV \
             quay.io/fedora/fedora:45 \
             bash /work/scripts/build-pkg.sh "${{ matrix.pkg }}"
           sudo chown -R "$(id -u):$(id -g)" _ccache _build_out

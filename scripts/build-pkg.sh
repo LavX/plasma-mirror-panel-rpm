@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PKG="${1:?Usage: build-pkg.sh <plasma-workspace|plasma-desktop>}"
+BUILD_REV="${BUILD_REV:-1}"
 WORK_DIR="${WORK_DIR:-/work}"
 OUT_DIR="${OUT_DIR:-/out}"
 TOPDIR="/tmp/rpmbuild"
@@ -47,19 +48,20 @@ dnf download --source --destdir="${TOPDIR}/SRPMS-upstream" "${DNF_REPOS[@]}" "${
 rpm -ivh --define "_topdir ${TOPDIR}" "${TOPDIR}/SRPMS-upstream/"*.src.rpm
 cp -f "${WORK_DIR}/patches/${PATCH_FILE}" "${TOPDIR}/SOURCES/"
 
-echo "=== Patching ${PKG}.spec ==="
-python3 - <<'PY' "${TOPDIR}/SPECS/${PKG}.spec" "${PATCH_FILE}"
+echo "=== Patching ${PKG}.spec (BUILD_REV=${BUILD_REV}) ==="
+python3 - <<'PY' "${TOPDIR}/SPECS/${PKG}.spec" "${PATCH_FILE}" "${BUILD_REV}"
 from pathlib import Path
 import re
 import sys
 
 spec_path = Path(sys.argv[1])
 patch_filename = sys.argv[2]
+build_rev = sys.argv[3]
 text = spec_path.read_text()
 
 text, n_rel = re.subn(
     r'^(Release:\s*)([^\s%]+)(%\{\?dist\}.*)$',
-    r'\g<1>\g<2>.1.mirror\g<3>',
+    rf'\g<1>\g<2>.{build_rev}.mirror\g<3>',
     text,
     count=1,
     flags=re.MULTILINE,
