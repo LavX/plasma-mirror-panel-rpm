@@ -449,7 +449,7 @@ new file mode 100644
 index 0000000..5b189de
 --- /dev/null
 +++ b/shell/panelmirrormanager.cpp
-@@ -0,0 +1,1344 @@
+@@ -0,0 +1,1364 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 Laszlo Toth <lavx@lavx.hu>
 +
@@ -981,6 +981,7 @@ index 0000000..5b189de
 +            mirrorView->setMaximumLength(maxLen);
 +        }
 +    }
++    mirrorView->updateExclusiveZone();
 +}
 +
 +void PanelMirrorManager::syncAppletFrom(Plasma::Containment *sourcePanel, Plasma::Applet *sourceApplet)
@@ -1728,18 +1729,24 @@ index 0000000..5b189de
 +        }
 +    }
 +
++    QSet<QScreen *> affectedStrutScreens;
 +    for (auto it = m_corona->m_panelViews.constBegin(); it != m_corona->m_panelViews.constEnd(); ++it) {
 +        PanelView *view = it.value();
 +        auto *cont = const_cast<Plasma::Containment *>(it.key());
 +        if (!view || !cont) {
 +            continue;
 +        }
-+        if (isMirror(cont) || masters.contains(cont)) {
-+            view->setSuppressedByMirror(false);
-+            continue;
++        bool shouldSuppress = false;
++        if (!isMirror(cont) && !masters.contains(cont)) {
++            const std::optional<uint> scrOpt = panelScreenId(cont, view);
++            shouldSuppress = scrOpt.has_value() && mirrorEdges.contains({*scrOpt, cont->location()});
 +        }
-+        const std::optional<uint> scrOpt = panelScreenId(cont, view);
-+        view->setSuppressedByMirror(scrOpt.has_value() && mirrorEdges.contains({*scrOpt, cont->location()}));
++        if (view->isSuppressedByMirror() != shouldSuppress) {
++            if (view->screenToFollow()) {
++                affectedStrutScreens.insert(view->screenToFollow());
++            }
++            view->setSuppressedByMirror(shouldSuppress);
++        }
 +    }
 +
 +    QList<Plasma::Containment *> staleMirrors;
@@ -1755,6 +1762,9 @@ index 0000000..5b189de
 +        }
 +    }
 +    for (Plasma::Containment *mirror : staleMirrors) {
++        if (PanelView *mv = m_corona->panelView(mirror); mv && mv->screenToFollow()) {
++            affectedStrutScreens.insert(mv->screenToFollow());
++        }
 +        destroyMirror(mirror);
 +    }
 +
@@ -1788,7 +1798,17 @@ index 0000000..5b189de
 +            }
 +        }
 +        if (!exists) {
++            if (QScreen *s = m_corona->m_screenPool->screenForId(screenId)) {
++                affectedStrutScreens.insert(s);
++            }
 +            createMirrorOnScreen(master, masterView, screenId);
++        }
++    }
++
++    for (auto it = m_corona->m_panelViews.constBegin(); it != m_corona->m_panelViews.constEnd(); ++it) {
++        PanelView *view = it.value();
++        if (view && !view->isSuppressedByMirror() && affectedStrutScreens.contains(view->screenToFollow())) {
++            view->updateExclusiveZone();
 +        }
 +    }
 +}
@@ -2044,7 +2064,7 @@ index f24a9d8..e78b352 100644
  
      positionAndResizePanel();
  }
-@@ -392,6 +417,71 @@ void PanelView::setFloatingApplets(bool floatingApplets)
+@@ -392,6 +417,75 @@ void PanelView::setFloatingApplets(bool floatingApplets)
      Q_EMIT floatingAppletsChanged();
  }
  
@@ -2111,12 +2131,16 @@ index f24a9d8..e78b352 100644
 +        positionAndResizePanel();
 +        updateExclusiveZone();
 +    }
++    if (containment() && containment()->screen() >= 0) {
++        Q_EMIT m_corona->availableScreenRectChanged(containment()->screen());
++        Q_EMIT m_corona->availableScreenRegionChanged(containment()->screen());
++    }
 +}
 +
  int PanelView::minThickness() const
  {
      if (formFactor() == Plasma::Types::Vertical) {
-@@ -812,6 +902,18 @@ QSize PanelView::preferredSize() const
+@@ -812,6 +906,19 @@ QSize PanelView::preferredSize() const
  
  void PanelView::restore()
  {
@@ -2128,6 +2152,7 @@ index f24a9d8..e78b352 100644
 +        if (m_screenToFollow) {
 +            m_corona->syncMirroredPanelView(this);
 +            positionAndResizePanel();
++            updateExclusiveZone();
 +        }
 +        return;
 +    }
@@ -2135,7 +2160,7 @@ index f24a9d8..e78b352 100644
      KConfigGroup panelConfig = resolutionDependentConfig();
      if (!panelConfig.isValid()) {
          return;
-@@ -841,6 +943,11 @@ void PanelView::restore()
+@@ -841,6 +948,11 @@ void PanelView::restore()
  
      setFloating((bool)resolutionIndependentConfig().readEntry<int>("floating", defaultFloating()));
      setFloatingApplets((bool)resolutionIndependentConfig().readEntry<int>("floatingApplets", false));
@@ -2147,7 +2172,7 @@ index f24a9d8..e78b352 100644
      setThickness(configDefaults().readEntry("thickness", m_thickness));
  
      const QSize screenSize = m_screenToFollow->size();
-@@ -869,7 +976,7 @@ void PanelView::restore()
+@@ -869,7 +981,7 @@ void PanelView::restore()
  
  void PanelView::showConfigurationInterface(Plasma::Applet *applet)
  {
@@ -2156,7 +2181,7 @@ index f24a9d8..e78b352 100644
          return;
      }
  
-@@ -877,6 +984,15 @@ void PanelView::showConfigurationInterface(Plasma::Applet *applet)
+@@ -877,6 +989,15 @@ void PanelView::showConfigurationInterface(Plasma::Applet *applet)
  
      const bool isPanelConfig = (cont && cont == containment() && cont->isContainment());
  
@@ -2172,7 +2197,7 @@ index f24a9d8..e78b352 100644
      if (isPanelConfig) {
          if (m_panelConfigView && m_panelConfigView->isVisible()) {
              m_panelConfigView->hide();
-@@ -1056,12 +1172,21 @@ void PanelView::integrateScreen()
+@@ -1056,12 +1177,21 @@ void PanelView::integrateScreen()
  
  void PanelView::updateEditModeLabel()
  {
@@ -2195,7 +2220,7 @@ index f24a9d8..e78b352 100644
          action->setText(i18nc("@action:inmenu", "Hide Panel Configuration"));
      } else {
          action->setText(i18nc("@action:inmenu", "Show Panel Configuration"));
-@@ -1128,7 +1253,7 @@ void PanelView::setScreenToFollow(QScreen *screen)
+@@ -1128,7 +1258,7 @@ void PanelView::setScreenToFollow(QScreen *screen)
      setScreen(screen);
      adaptToScreen();
  
@@ -2204,7 +2229,7 @@ index f24a9d8..e78b352 100644
          setVisible(true);
      }
  }
-@@ -1417,6 +1542,12 @@ void PanelView::updateMask()
+@@ -1417,6 +1547,12 @@ void PanelView::updateMask()
  
  void PanelView::updateExclusiveZone()
  {
@@ -2217,7 +2242,7 @@ index f24a9d8..e78b352 100644
      if (!containment()) {
          return;
      }
-@@ -1498,7 +1629,7 @@ void PanelView::refreshContainment()
+@@ -1498,7 +1634,7 @@ void PanelView::refreshContainment()
              cont->setStatus(Plasma::Types::ActiveStatus);
          }
      });
@@ -2674,7 +2699,7 @@ index 24643ce..660f624 100644
          const QString snapshotPath = containmentPreviewPath(c);
          if (!snapshotPath.isEmpty()) {
              QFile f(snapshotPath);
-@@ -2429,117 +2478,67 @@ void ShellCorona::addPanel(QAction *action)
+@@ -2429,123 +2478,76 @@ void ShellCorona::addPanel(QAction *action)
  
  void ShellCorona::clonePanelTo(PanelView *oldPanelView, Plasma::Types::Location location, QScreen *wantedScreen)
  {
@@ -2828,8 +2853,19 @@ index 24643ce..660f624 100644
 +
  bool ShellCorona::shouldPanelReserveSpace(PanelView *panel)
  {
++    if (!panel || panel->isSuppressedByMirror()) {
++        return false;
++    }
      PanelView *thickestVisiblePanel = nullptr;
-@@ -2679,6 +2678,7 @@ void ShellCorona::setScreenForContainment(Plasma::Containment *containment, uint
+     for (auto it = m_panelViews.constBegin(); it != m_panelViews.constEnd(); ++it) {
+-        if ((*it)->screenToFollow() == panel->screenToFollow() && (*it)->location() == panel->location() && (*it)->visibilityMode() == PanelView::NormalPanel
+-            && (*it)) {
++        if ((*it) && !(*it)->isSuppressedByMirror() && (*it)->screenToFollow() == panel->screenToFollow()
++            && (*it)->location() == panel->location() && (*it)->visibilityMode() == PanelView::NormalPanel) {
+             if ((thickestVisiblePanel && (*it)->thickness() > thickestVisiblePanel->thickness()) || !thickestVisiblePanel) {
+                 thickestVisiblePanel = (*it);
+             }
+@@ -2679,6 +2681,7 @@ void ShellCorona::setScreenForContainment(Plasma::Containment *containment, uint
              // Didn't have a view, createWaitingPanels() will create it if needed
              createWaitingPanels();
          }
