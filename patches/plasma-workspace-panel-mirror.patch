@@ -1,0 +1,2701 @@
+diff --git a/shell/CMakeLists.txt b/shell/CMakeLists.txt
+index 05393e8..5abbb47 100644
+--- a/shell/CMakeLists.txt
++++ b/shell/CMakeLists.txt
+@@ -41,6 +41,7 @@ set (plasma_shell_SRCS
+     containmentconfigview.cpp
+     currentcontainmentactionsmodel.cpp
+     desktopview.cpp
++    panelmirrormanager.cpp
+     panelview.cpp
+     panelconfigview.cpp
+     panelshadows.cpp
+diff --git a/shell/autotests/CMakeLists.txt b/shell/autotests/CMakeLists.txt
+index 7c94c19..716e6c1 100644
+--- a/shell/autotests/CMakeLists.txt
++++ b/shell/autotests/CMakeLists.txt
+@@ -19,6 +19,7 @@ MACRO(PLASMASHELL_UNIT_TESTS)
+                     ../strutmanager.cpp
+                     ../shellcontainmentconfig.cpp
+                     ../osd.cpp
++                    ../panelmirrormanager.cpp
+                     ../panelview.cpp
+                     ../panelconfigview.cpp
+                     ../containmentconfigview.cpp
+diff --git a/shell/autotests/shelltest.cpp b/shell/autotests/shelltest.cpp
+index 557547b..8656694 100644
+--- a/shell/autotests/shelltest.cpp
++++ b/shell/autotests/shelltest.cpp
+@@ -8,6 +8,9 @@
+ 
+ #include <QDBusConnection>
+ #include <QDir>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QJsonObject>
+ #include <QScreen>
+ #include <QSignalSpy>
+ #include <QStandardPaths>
+@@ -17,6 +20,8 @@
+ #include <qtestcase.h>
+ 
+ #include "../desktopview.h"
++#include <kconfigpropertymap.h>
++#include "../panelmirrormanager.h"
+ #include "../panelview.h"
+ #include "../screenpool.h"
+ #include "../shellcorona.h"
+@@ -72,6 +77,7 @@ private Q_SLOTS:
+     void testPanelSizeModes();
+     void testOutputOrderChanged();
+     void testClonedPanelKeepsItsScreen();
++    void testMirrorPanelOnAllScreens();
+ 
+ private:
+     ShellCorona *m_corona;
+@@ -833,4 +839,328 @@ void ShellTest::testClonedPanelKeepsItsScreen()
+     QCOMPARE(m_corona->m_panelViews[clone]->screen(), secondScreen);
+ }
+ 
++void ShellTest::testMirrorPanelOnAllScreens()
++{
++    for (auto *c : m_corona->containments()) {
++        if (c->containmentType() == Plasma::Containment::Panel) {
++            c->destroy();
++        }
++    }
++    m_corona->m_waitingPanels.clear();
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 0);
++
++    auto countMirrors = [this](Plasma::Containment *master) {
++        int count = 0;
++        for (auto it = m_corona->m_panelViews.constBegin(); it != m_corona->m_panelViews.constEnd(); ++it) {
++            if (m_corona->mirrorMaster(it.key()) == master) {
++                ++count;
++            }
++        }
++        return count;
++    };
++
++    auto findMirrorOnScreen = [this](Plasma::Containment *master, uint screenId) -> Plasma::Containment * {
++        for (auto it = m_corona->m_panelViews.constBegin(); it != m_corona->m_panelViews.constEnd(); ++it) {
++            if (m_corona->mirrorMaster(it.key()) == master && it.key()->screen() == screenId) {
++                return const_cast<Plasma::Containment *>(it.key());
++            }
++        }
++        return nullptr;
++    };
++
++    insertScreen(QRect(1920, 0, 1080, 1920), QStringLiteral("DP-1"));
++    setScreenOrder({u"WL-1"_s, u"DP-1"_s}, true);
++    QTRY_VERIFY(m_corona->isScreenUiReady(1));
++
++    auto *panelCont = addTestPanel(QStringLiteral("org.kde.plasma.testpanel"));
++    QCOMPARE(panelCont->screen(), 0);
++    auto *panelView = m_corona->m_panelViews.value(panelCont);
++    QVERIFY(panelView);
++
++    auto *clockApplet = panelCont->createApplet(QStringLiteral("org.kde.plasma.digitalclock"));
++    QVERIFY(clockApplet);
++    panelCont->setLocation(Plasma::Types::BottomEdge);
++    panelView->setThickness(44);
++    panelView->setMirrorOnAllScreens(true);
++
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 2);
++    Plasma::Containment *mirrorCont = findMirrorOnScreen(panelCont, 1);
++    QVERIFY(mirrorCont);
++    QVERIFY(m_corona->isMirroredPanel(mirrorCont));
++    QCOMPARE(mirrorCont->location(), Plasma::Types::BottomEdge);
++    QCOMPARE(mirrorCont->formFactor(), Plasma::Types::Horizontal);
++
++    auto *mirrorView = m_corona->m_panelViews.value(mirrorCont);
++    QVERIFY(mirrorView);
++    QVERIFY(mirrorView->mirrorOnAllScreens());
++    QCOMPARE(mirrorView->thickness(), 44);
++    QCOMPARE(mirrorCont->applets().size(), panelCont->applets().size());
++
++    // Live sync: thickness, floating, custom length clamped to portrait DP-1 (width 1080), and new applet
++    panelView->setThickness(52);
++    QCOMPARE(mirrorView->thickness(), 52);
++    panelView->setFloating(true);
++    QCOMPARE(mirrorView->floating(), true);
++    QVERIFY(!mirrorView->hasConfig());
++    mirrorView->restore();
++    QCOMPARE(mirrorView->thickness(), 52);
++    QCOMPARE(mirrorView->floating(), true);
++    QVERIFY(!m_corona->applicationConfig()->group(u"PlasmaViews"_s).hasGroup(u"Panel %1"_s.arg(mirrorCont->id())));
++    panelView->setLengthMode(PanelView::Custom);
++    panelView->setAlignment(Qt::AlignLeft);
++    panelView->setOffset(40);
++    panelView->setMinimumLength(300);
++    panelView->setMaximumLength(1500);
++    QCOMPARE(mirrorView->lengthMode(), PanelView::Custom);
++    QCOMPARE(mirrorView->offset(), 40);
++    QCOMPARE(mirrorView->minimumLength(), 300);
++    QVERIFY(mirrorView->maximumLength() <= 1080 - 40);
++    panelView->setOffset(2000);
++    QVERIFY(mirrorView->offset() < 1080);
++    panelView->setOffset(40);
++    panelView->setLengthMode(PanelView::FillAvailable);
++
++    auto *spacerApplet = panelCont->createApplet(QStringLiteral("org.kde.plasma.panelspacer"));
++    QVERIFY(spacerApplet);
++    panelCont->config().group(u"General"_s).writeEntry(u"AppletOrder"_s,
++                                                       QStringLiteral("%1;%2").arg(spacerApplet->id()).arg(clockApplet->id()));
++    QTRY_COMPARE(mirrorCont->applets().size(), panelCont->applets().size());
++
++    uint mirrorClockId = 0;
++    uint mirrorSpacerId = 0;
++    for (Plasma::Applet *a : mirrorCont->applets()) {
++        if (a->pluginName() == u"org.kde.plasma.digitalclock"_s) {
++            mirrorClockId = a->id();
++        } else if (a->pluginName() == u"org.kde.plasma.panelspacer"_s) {
++            mirrorSpacerId = a->id();
++        }
++    }
++    QVERIFY(mirrorClockId != 0 && mirrorSpacerId != 0);
++    QTRY_COMPARE(mirrorCont->config().group(u"General"_s).readEntry(u"AppletOrder"_s, QString()),
++                 QStringLiteral("%1;%2").arg(mirrorSpacerId).arg(mirrorClockId));
++
++    // Bidirectional applet config sync (KConfigPropertyMap)
++    Plasma::Applet *mirrorClockApplet = nullptr;
++    for (Plasma::Applet *a : mirrorCont->applets()) {
++        if (a->id() == mirrorClockId) {
++            mirrorClockApplet = a;
++            break;
++        }
++    }
++    QVERIFY(mirrorClockApplet);
++    QVERIFY(clockApplet->configuration() && mirrorClockApplet->configuration());
++    clockApplet->configuration()->setProperty("showDate", false);
++    QTRY_COMPARE(mirrorClockApplet->configuration()->value(u"showDate"_s).toBool(), false);
++    mirrorClockApplet->configuration()->setProperty("showDate", true);
++    QTRY_COMPARE(clockApplet->configuration()->value(u"showDate"_s).toBool(), true);
++
++    // Bidirectional sync: adding, reordering, and removing an applet on mirror propagates back to master
++    auto *mirrorAnalog = mirrorCont->createApplet(QStringLiteral("org.kde.plasma.analogclock"));
++    QVERIFY(mirrorAnalog);
++    mirrorCont->config().group(u"General"_s).writeEntry(u"AppletOrder"_s,
++                                                        QStringLiteral("%1;%2;%3").arg(mirrorAnalog->id()).arg(mirrorSpacerId).arg(mirrorClockId));
++    QTRY_COMPARE(panelCont->applets().size(), 3);
++
++    Plasma::Applet *masterAnalog = nullptr;
++    for (Plasma::Applet *a : panelCont->applets()) {
++        if (a->pluginName() == u"org.kde.plasma.analogclock"_s) {
++            masterAnalog = a;
++            break;
++        }
++    }
++    QVERIFY(masterAnalog != nullptr);
++    QTRY_COMPARE(panelCont->config().group(u"General"_s).readEntry(u"AppletOrder"_s, QString()),
++                 QStringLiteral("%1;%2;%3").arg(masterAnalog->id()).arg(spacerApplet->id()).arg(clockApplet->id()));
++
++    mirrorAnalog->destroy();
++    QTRY_COMPARE(panelCont->applets().size(), 2);
++    QCOMPARE(mirrorCont->applets().size(), 2);
++
++    // Edit mode userConfiguring propagates to mirrors
++    panelCont->setUserConfiguring(true);
++    QVERIFY(mirrorCont->isUserConfiguring());
++    panelCont->setUserConfiguring(false);
++    QVERIFY(!mirrorCont->isUserConfiguring());
++
++    // Vertical edge -> mirror initializes with Vertical formFactor
++    panelCont->setLocation(Plasma::Types::LeftEdge);
++    QTRY_COMPARE(mirrorCont->location(), Plasma::Types::LeftEdge);
++    QCOMPARE(mirrorCont->formFactor(), Plasma::Types::Vertical);
++    panelCont->setLocation(Plasma::Types::BottomEdge);
++    QTRY_COMPARE(mirrorCont->location(), Plasma::Types::BottomEdge);
++
++    // Silent mirror teardown never marks mirror applets destroyed, and Undo restores mirror with all applets
++    QSignalSpy mirrorDestroyedChangedSpy(mirrorCont, &Plasma::Containment::destroyedChanged);
++    QVERIFY(!mirrorCont->applets().isEmpty());
++    Plasma::Applet *sampleMirrorApplet = mirrorCont->applets().first();
++    QSignalSpy appletDestroyedChangedSpy(sampleMirrorApplet, &Plasma::Applet::destroyedChanged);
++    bool mirrorAppletMarkedDestroyedOnDelete = true;
++    QObject::connect(sampleMirrorApplet, &Plasma::Applet::appletDeleted, this, [&mirrorAppletMarkedDestroyedOnDelete](Plasma::Applet *a) {
++        mirrorAppletMarkedDestroyedOnDelete = a->destroyed();
++    });
++
++    Q_EMIT panelCont->destroyedChanged(true);
++    QTRY_VERIFY(!m_corona->m_panelViews.contains(panelCont));
++    QTRY_COMPARE(countMirrors(panelCont), 0);
++    QCOMPARE(mirrorDestroyedChangedSpy.size(), 0);
++    QCOMPARE(appletDestroyedChangedSpy.size(), 0);
++    QTRY_VERIFY(!mirrorAppletMarkedDestroyedOnDelete);
++
++    Q_EMIT panelCont->destroyedChanged(false);
++    QTRY_VERIFY(m_corona->m_panelViews.contains(panelCont));
++    QTRY_COMPARE(countMirrors(panelCont), 1);
++    panelView = m_corona->m_panelViews.value(panelCont);
++    mirrorCont = findMirrorOnScreen(panelCont, 1);
++    QVERIFY(mirrorCont);
++    QCOMPARE(mirrorCont->applets().size(), panelCont->applets().size());
++    mirrorView = m_corona->m_panelViews.value(mirrorCont);
++    QVERIFY(mirrorView);
++    panelView->setThickness(56);
++    QCOMPARE(mirrorView->thickness(), 56);
++
++    // Moving master to screen 1 moves mirror to screen 0 with no overlap
++    panelView->moveToScreen(m_corona->m_screenPool->screenForId(1));
++    QTRY_COMPARE(panelCont->screen(), 1);
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 2);
++    QVERIFY(findMirrorOnScreen(panelCont, 0) != nullptr);
++    QVERIFY(findMirrorOnScreen(panelCont, 1) == nullptr);
++
++    // Hot-plug a 3rd screen -> 2nd mirror appears automatically
++    insertScreen(QRect(3000, 0, 1280, 800), QStringLiteral("HDMI-1"));
++    setScreenOrder({u"WL-1"_s, u"DP-1"_s, u"HDMI-1"_s}, true);
++    QTRY_VERIFY(m_corona->isScreenUiReady(2));
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 3);
++    QCOMPARE(countMirrors(panelCont), 2);
++
++    // Mirror-to-mirror sync across 3 screens and layout JS export
++    auto *mirror0 = findMirrorOnScreen(panelCont, 0);
++    auto *mirror2 = findMirrorOnScreen(panelCont, 2);
++    QVERIFY(mirror0 && mirror2);
++    auto *mirror0Extra = mirror0->createApplet(QStringLiteral("org.kde.plasma.analogclock"));
++    QVERIFY(mirror0Extra);
++    QTRY_COMPARE(panelCont->applets().size(), 3);
++    QTRY_COMPARE(mirror2->applets().size(), 3);
++    Q_EMIT mirror0Extra->destroyedChanged(true);
++    mirror0Extra->destroy();
++    QTRY_COMPARE(panelCont->applets().size(), 2);
++    QTRY_COMPARE(mirror2->applets().size(), 2);
++
++    const QByteArray dumped = m_corona->dumpCurrentLayoutJS();
++    const qsizetype jsonStart = dumped.indexOf('{');
++    const qsizetype jsonEnd = dumped.lastIndexOf('}');
++    QVERIFY(jsonStart >= 0 && jsonEnd > jsonStart);
++    const QJsonDocument layoutDoc = QJsonDocument::fromJson(dumped.mid(jsonStart, jsonEnd - jsonStart + 1));
++    QVERIFY(layoutDoc.isObject());
++    const QJsonArray exportedPanels = layoutDoc.object().value(u"panels"_s).toArray();
++    QCOMPARE(exportedPanels.size(), 1);
++    QVERIFY(exportedPanels.first().toObject().value(u"mirrorOnAllScreens"_s).toBool());
++
++    // Two mirrored masters on the same edge do not stack mirrors on a 3rd screen
++    auto *secondMaster = addTestPanel(QStringLiteral("org.kde.plasma.testpanel"));
++    secondMaster->setLocation(Plasma::Types::BottomEdge);
++    QCOMPARE(secondMaster->screen(), 0);
++    auto *secondMasterView = m_corona->m_panelViews.value(secondMaster);
++    QVERIFY(secondMasterView);
++    secondMasterView->setMirrorOnAllScreens(true);
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 3);
++    QVERIFY(findMirrorOnScreen(secondMaster, 2) == nullptr);
++    QVERIFY(findMirrorOnScreen(panelCont, 2) != nullptr);
++    Q_EMIT secondMaster->destroyedChanged(true);
++    secondMaster->destroy();
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 3);
++    QCOMPARE(countMirrors(panelCont), 2);
++
++    // Unplugging 3rd screen cleans up its mirror
++    QSignalSpy removedSpy(m_corona, &ShellCorona::screenRemoved);
++    exec([this] {
++        remove(output(2));
++    });
++    QTRY_COMPARE(removedSpy.size(), 1);
++    setScreenOrder({u"WL-1"_s, u"DP-1"_s}, false);
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 2);
++    QCOMPARE(countMirrors(panelCont), 1);
++
++    // Unplugging master's screen (screen 1) re-homes master onto screen 0
++    removedSpy.clear();
++    exec([this] {
++        remove(output(1));
++    });
++    QTRY_COMPARE(removedSpy.size(), 1);
++    setScreenOrder({u"WL-1"_s}, false);
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 1);
++    QCOMPARE(panelCont->screen(), 0);
++    QCOMPARE(countMirrors(panelCont), 0);
++    panelView = m_corona->m_panelViews.value(panelCont);
++    QVERIFY(panelView);
++
++    // Re-insert screen 1 -> mirror returns, and test collision with non-mirror panel
++    insertScreen(QRect(1920, 0, 1080, 1920), QStringLiteral("DP-1"));
++    setScreenOrder({u"WL-1"_s, u"DP-1"_s}, true);
++    QTRY_VERIFY(m_corona->isScreenUiReady(1));
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 2);
++
++    auto *otherPanel = addTestPanel(QStringLiteral("org.kde.plasma.testpanel"));
++    otherPanel->setLocation(Plasma::Types::BottomEdge);
++    m_corona->m_panelViews[otherPanel]->moveToScreen(m_corona->m_screenPool->screenForId(1));
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 2); // mirror on screen 1 yielded to otherPanel
++    QVERIFY(findMirrorOnScreen(panelCont, 1) == nullptr);
++
++    // Removing colliding non-mirror panel restores mirror on screen 1
++    Q_EMIT otherPanel->destroyedChanged(true);
++    otherPanel->destroy();
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 2);
++    mirrorCont = findMirrorOnScreen(panelCont, 1);
++    QVERIFY(mirrorCont != nullptr);
++    mirrorView = m_corona->m_panelViews.value(mirrorCont);
++    QVERIFY(mirrorView);
++
++    // Disabling via mirror delegates safely via queued invocation and cleans up listeners
++    mirrorView->setMirrorOnAllScreens(false);
++    QTRY_VERIFY(!panelView->mirrorOnAllScreens());
++    QTRY_COMPARE(m_corona->m_panelViews.size(), 1);
++    QCOMPARE(countMirrors(panelCont), 0);
++    QCOMPARE(panelCont->applets().size(), 2);
++    QTRY_VERIFY(!m_corona->m_panelMirrorManager->m_syncScopes.value(panelCont));
++    QVERIFY(!m_corona->m_panelMirrorManager->m_connectedViews.contains(panelView));
++
++    // Startup purge removes orphaned mirroredFrom groups
++    QTemporaryDir purgeDir;
++    QVERIFY(purgeDir.isValid());
++    const QString staleCfgPath = purgeDir.filePath(u"stale-appletsrc"_s);
++    {
++        KSharedConfig::Ptr staleCfg = KSharedConfig::openConfig(staleCfgPath);
++        staleCfg->group(u"Containments"_s).group(u"99999"_s).writeEntry(u"mirroredFrom"_s, 1u);
++        staleCfg->group(u"Containments"_s).group(u"1"_s).writeEntry(u"plugin"_s, u"org.kde.panel"_s);
++        staleCfg->sync();
++    }
++    m_corona->m_panelMirrorManager->purgeStaleMirrors(staleCfgPath);
++    KSharedConfig::Ptr cleanedCfg = KSharedConfig::openConfig(staleCfgPath);
++    cleanedCfg->reparseConfiguration();
++    QVERIFY(!cleanedCfg->group(u"Containments"_s).hasGroup(u"99999"_s));
++    QVERIFY(cleanedCfg->group(u"Containments"_s).hasGroup(u"1"_s));
++
++    // Real Panel::destroy() tears down mirror silently without marking applets destroyed
++    auto *disposable = addTestPanel(QStringLiteral("org.kde.plasma.testpanel"));
++    QVERIFY(disposable->createApplet(QStringLiteral("org.kde.plasma.digitalclock")));
++    disposable->setLocation(Plasma::Types::TopEdge);
++    auto *disposableView = m_corona->m_panelViews.value(disposable);
++    QVERIFY(disposableView);
++    disposableView->setMirrorOnAllScreens(true);
++    QTRY_COMPARE(countMirrors(disposable), 1);
++    Plasma::Containment *disposableMirror = findMirrorOnScreen(disposable, 1);
++    QVERIFY(disposableMirror && !disposableMirror->applets().isEmpty());
++    Plasma::Applet *disposableMirrorApplet = disposableMirror->applets().first();
++    QSignalSpy dispMirrorDestroyedSpy(disposableMirror, &Plasma::Containment::destroyedChanged);
++    QSignalSpy dispAppletDestroyedSpy(disposableMirrorApplet, &Plasma::Applet::destroyedChanged);
++    bool dispAppletMarkedDestroyed = true;
++    QObject::connect(disposableMirrorApplet, &Plasma::Applet::appletDeleted, this, [&dispAppletMarkedDestroyed](Plasma::Applet *a) {
++        dispAppletMarkedDestroyed = a->destroyed();
++    });
++    disposable->destroy();
++    QTRY_COMPARE(countMirrors(disposable), 0);
++    QCOMPARE(dispMirrorDestroyedSpy.size(), 0);
++    QCOMPARE(dispAppletDestroyedSpy.size(), 0);
++    QTRY_VERIFY(!dispAppletMarkedDestroyed);
++}
++
+ #include "shelltest.moc"
+diff --git a/shell/panelconfigview.cpp b/shell/panelconfigview.cpp
+index 7af58da..dbc2c6b 100644
+--- a/shell/panelconfigview.cpp
++++ b/shell/panelconfigview.cpp
+@@ -369,17 +369,35 @@ void PanelConfigView::focusVisibilityCheck(QWindow *focusWindow)
+         return;
+     }
+ 
++    auto *shellCorona = m_containment ? qobject_cast<ShellCorona *>(m_containment->corona()) : nullptr;
++    auto isGroupPanelWindow = [this, shellCorona](const QWindow *win) -> bool {
++        if (!win) {
++            return false;
++        }
++        if (win == m_panelView) {
++            return true;
++        }
++        if (auto *pv = qobject_cast<const PanelView *>(win); pv && shellCorona) {
++            return pv->containment() && shellCorona->mirrorMaster(pv->containment()) == m_containment;
++        }
++        return false;
++    };
++
++    if (isGroupPanelWindow(focusWindow)) {
++        return;
++    }
++
+     // Do not hide if the focus is on PopupPlasmaWindows opened by the
+     // panel, e.g. the settings popup that appear on applet hover.
+     if (auto popup = qobject_cast<const PopupPlasmaWindow *>(focusWindow)) {
+-        if (auto parent = popup->visualParent(); parent && parent->window() == m_panelView) {
++        if (auto parent = popup->visualParent(); parent && isGroupPanelWindow(parent->window())) {
+             return;
+         }
+     }
+     // Also do not hide if the focus is on Dialogs opened by the panel, such
+     // as the "Show Alternatives" dialog.
+     if (auto popup = qobject_cast<const PlasmaQuick::Dialog *>(focusWindow)) {
+-        if (auto parent = popup->visualParent(); parent && parent->window() == m_panelView) {
++        if (auto parent = popup->visualParent(); parent && isGroupPanelWindow(parent->window())) {
+             return;
+         }
+     }
+@@ -400,9 +418,16 @@ void PanelConfigView::focusVisibilityCheck(QWindow *focusWindow)
+     }
+ 
+     // Don't close if the user is directly manipulating the panel
+-    if (m_panelView->mouseGrabberItem()) {
++    if (m_panelView && m_panelView->mouseGrabberItem()) {
+         return;
+     }
++    for (QWindow *win : qApp->topLevelWindows()) {
++        if (isGroupPanelWindow(win)) {
++            if (auto *pv = qobject_cast<PanelView *>(win); pv && pv->mouseGrabberItem()) {
++                return;
++            }
++        }
++    }
+     hide();
+ }
+ 
+diff --git a/shell/panelview.cpp b/shell/panelview.cpp
+index f24a9d8..98e8a08 100644
+--- a/shell/panelview.cpp
++++ b/shell/panelview.cpp
+@@ -126,6 +126,7 @@ PanelView::PanelView(ShellCorona *corona, QScreen *targetScreen, QWindow *parent
+ 
+ PanelView::~PanelView()
+ {
++    disconnect(this, nullptr, m_corona, nullptr);
+     if (containment()) {
+         m_corona->requestApplicationConfigSync();
+     }
+@@ -175,14 +176,20 @@ int PanelView::readConfigValueWithFallBack(const QString &key, int defaultValue)
+     return value;
+ }
+ 
+-bool PanelView::hasConfig()
++void PanelView::markClosing()
+ {
+-    return containment() && m_screenToFollow;
++    m_closing = true;
++    hide();
++}
++
++bool PanelView::hasConfig() const
++{
++    return !m_closing && containment() && m_screenToFollow && !m_corona->isMirroredPanel(containment());
+ }
+ 
+ KConfigGroup PanelView::resolutionIndependentConfig()
+ {
+-    if (!containment()) {
++    if (!hasConfig()) {
+         return {};
+     }
+     KConfigGroup views(m_corona->applicationConfig(), u"PlasmaViews"_s);
+@@ -191,11 +198,17 @@ KConfigGroup PanelView::resolutionIndependentConfig()
+ 
+ KConfigGroup PanelView::resolutionDependentConfig()
+ {
++    if (!hasConfig()) {
++        return {};
++    }
+     return panelConfig(m_corona, containment(), m_screenToFollow);
+ }
+ 
+ KConfigGroup PanelView::configDefaults() const
+ {
++    if (!hasConfig()) {
++        return {};
++    }
+     return panelConfigDefaults(m_corona, containment(), m_screenToFollow);
+ }
+ 
+@@ -212,7 +225,9 @@ void PanelView::setAlignment(Qt::Alignment alignment)
+ 
+     m_alignment = alignment;
+     // alignment is not resolution dependent, doesn't save to Defaults
+-    resolutionIndependentConfig().writeEntry("alignment", (int)m_alignment);
++    if (hasConfig()) {
++        resolutionIndependentConfig().writeEntry("alignment", (int)m_alignment);
++    }
+     Q_EMIT alignmentChanged();
+     positionPanel();
+ }
+@@ -228,22 +243,26 @@ void PanelView::setOffset(int offset)
+         return;
+     }
+ 
+-    if (formFactor() == Plasma::Types::Vertical) {
+-        if (offset + m_maxLength > m_screenToFollow->size().height()) {
+-            setMaximumLength(-m_offset + m_screenToFollow->size().height());
+-        }
+-    } else {
+-        if (offset + m_maxLength > m_screenToFollow->size().width()) {
+-            setMaximumLength(-m_offset + m_screenToFollow->size().width());
++    if (m_screenToFollow) {
++        if (formFactor() == Plasma::Types::Vertical) {
++            if (offset + m_maxLength > m_screenToFollow->size().height()) {
++                setMaximumLength(-m_offset + m_screenToFollow->size().height());
++            }
++        } else {
++            if (offset + m_maxLength > m_screenToFollow->size().width()) {
++                setMaximumLength(-m_offset + m_screenToFollow->size().width());
++            }
+         }
+     }
+ 
+     m_offset = offset;
+-    resolutionDependentConfig().writeEntry("offset", m_offset);
+-    configDefaults().writeEntry("offset", m_offset);
++    if (hasConfig()) {
++        resolutionDependentConfig().writeEntry("offset", m_offset);
++        configDefaults().writeEntry("offset", m_offset);
++        m_corona->requestApplicationConfigSync();
++    }
+     positionPanel();
+     Q_EMIT offsetChanged();
+-    m_corona->requestApplicationConfigSync();
+     Q_EMIT m_corona->availableScreenRegionChanged(containment()->screen());
+ }
+ 
+@@ -281,8 +300,10 @@ void PanelView::setThickness(int value)
+     Q_EMIT thicknessChanged();
+ 
+     // For thickness, always use the default thickness value for horizontal/vertical panel
+-    configDefaults().writeEntry("thickness", value);
+-    m_corona->requestApplicationConfigSync();
++    if (hasConfig()) {
++        configDefaults().writeEntry("thickness", value);
++        m_corona->requestApplicationConfigSync();
++    }
+     positionAndResizePanel();
+ }
+ 
+@@ -317,11 +338,13 @@ void PanelView::setMaximumLength(int length)
+         setMinimumLength(length);
+     }
+ 
+-    resolutionDependentConfig().writeEntry("maxLength", length);
+-    configDefaults().writeEntry("maxLength", length);
++    if (hasConfig()) {
++        resolutionDependentConfig().writeEntry("maxLength", length);
++        configDefaults().writeEntry("maxLength", length);
++        m_corona->requestApplicationConfigSync();
++    }
+     m_maxLength = length;
+     Q_EMIT maximumLengthChanged();
+-    m_corona->requestApplicationConfigSync();
+ 
+     positionAndResizePanel();
+ }
+@@ -341,11 +364,13 @@ void PanelView::setMinimumLength(int length)
+         setMaximumLength(length);
+     }
+ 
+-    resolutionDependentConfig().writeEntry("minLength", length);
+-    configDefaults().writeEntry("minLength", length);
++    if (hasConfig()) {
++        resolutionDependentConfig().writeEntry("minLength", length);
++        configDefaults().writeEntry("minLength", length);
++        m_corona->requestApplicationConfigSync();
++    }
+     m_minLength = length;
+     Q_EMIT minimumLengthChanged();
+-    m_corona->requestApplicationConfigSync();
+ 
+     positionAndResizePanel();
+ }
+@@ -392,6 +417,47 @@ void PanelView::setFloatingApplets(bool floatingApplets)
+     Q_EMIT floatingAppletsChanged();
+ }
+ 
++bool PanelView::mirrorOnAllScreens() const
++{
++    if (auto *master = m_corona->mirrorMaster(containment())) {
++        auto *masterView = m_corona->panelView(master);
++        return masterView ? masterView->mirrorOnAllScreens() : false;
++    }
++    return m_mirrorOnAllScreens;
++}
++
++void PanelView::setMirrorOnAllScreens(bool mirror)
++{
++    if (auto *master = m_corona->mirrorMaster(containment())) {
++        if (auto *masterView = m_corona->panelView(master)) {
++            QMetaObject::invokeMethod(masterView, [masterView = QPointer{masterView}, mirror]() {
++                if (masterView) {
++                    masterView->setMirrorOnAllScreens(mirror);
++                }
++            }, Qt::QueuedConnection);
++        }
++        return;
++    }
++
++    if (containment() && containment()->immutability() != Plasma::Types::Mutable) {
++        return;
++    }
++
++    if (m_mirrorOnAllScreens == mirror) {
++        return;
++    }
++
++    m_mirrorOnAllScreens = mirror;
++    if (hasConfig()) {
++        resolutionIndependentConfig().writeEntry("mirrorOnAllScreens", mirror);
++        m_corona->requestApplicationConfigSync();
++    }
++    Q_EMIT mirrorOnAllScreensChanged();
++    if (containment()) {
++        m_corona->setPanelMirrored(containment(), mirror);
++    }
++}
++
+ int PanelView::minThickness() const
+ {
+     if (formFactor() == Plasma::Types::Vertical) {
+@@ -812,6 +878,18 @@ QSize PanelView::preferredSize() const
+ 
+ void PanelView::restore()
+ {
++    if (m_closing) {
++        return;
++    }
++    if (containment() && m_corona->isMirroredPanel(containment())) {
++        m_initCompleted = true;
++        if (m_screenToFollow) {
++            m_corona->syncMirroredPanelView(this);
++            positionAndResizePanel();
++        }
++        return;
++    }
++
+     KConfigGroup panelConfig = resolutionDependentConfig();
+     if (!panelConfig.isValid()) {
+         return;
+@@ -841,6 +919,11 @@ void PanelView::restore()
+ 
+     setFloating((bool)resolutionIndependentConfig().readEntry<int>("floating", defaultFloating()));
+     setFloatingApplets((bool)resolutionIndependentConfig().readEntry<int>("floatingApplets", false));
++    const bool mirror = resolutionIndependentConfig().readEntry("mirrorOnAllScreens", false);
++    if (m_mirrorOnAllScreens != mirror) {
++        m_mirrorOnAllScreens = mirror;
++        Q_EMIT mirrorOnAllScreensChanged();
++    }
+     setThickness(configDefaults().readEntry("thickness", m_thickness));
+ 
+     const QSize screenSize = m_screenToFollow->size();
+@@ -869,7 +952,7 @@ void PanelView::restore()
+ 
+ void PanelView::showConfigurationInterface(Plasma::Applet *applet)
+ {
+-    if (!applet || !applet->containment()) {
++    if (m_closing || !applet || !applet->containment()) {
+         return;
+     }
+ 
+@@ -877,6 +960,15 @@ void PanelView::showConfigurationInterface(Plasma::Applet *applet)
+ 
+     const bool isPanelConfig = (cont && cont == containment() && cont->isContainment());
+ 
++    if (isPanelConfig) {
++        if (auto *master = m_corona->mirrorMaster(containment())) {
++            if (auto *masterView = m_corona->panelView(master)) {
++                masterView->showConfigurationInterface(master);
++                return;
++            }
++        }
++    }
++
+     if (isPanelConfig) {
+         if (m_panelConfigView && m_panelConfigView->isVisible()) {
+             m_panelConfigView->hide();
+@@ -1056,12 +1148,21 @@ void PanelView::integrateScreen()
+ 
+ void PanelView::updateEditModeLabel()
+ {
++    if (!containment() || !containment()->corona()) {
++        return;
++    }
+     bool editMode = containment()->corona()->isEditMode();
+     QAction *action = containment()->internalAction(u"configure"_s);
+     if (!action) {
+         return;
+     }
+-    if (m_panelConfigView && m_panelConfigView->isVisible() && editMode) {
++    const PanelView *configOwner = this;
++    if (auto *master = m_corona->mirrorMaster(containment())) {
++        if (const PanelView *masterView = m_corona->panelView(master)) {
++            configOwner = masterView;
++        }
++    }
++    if (configOwner->m_panelConfigView && configOwner->m_panelConfigView->isVisible() && editMode) {
+         action->setText(i18nc("@action:inmenu", "Hide Panel Configuration"));
+     } else {
+         action->setText(i18nc("@action:inmenu", "Show Panel Configuration"));
+diff --git a/shell/panelview.h b/shell/panelview.h
+index de14656..bbd88bf 100644
+--- a/shell/panelview.h
++++ b/shell/panelview.h
+@@ -141,6 +141,11 @@ class PanelView : public PlasmaQuick::ContainmentView
+      */
+     Q_PROPERTY(bool floatingApplets READ floatingApplets WRITE setFloatingApplets NOTIFY floatingAppletsChanged)
+ 
++    /**
++     * When true, this panel is mirrored across all connected screens.
++     */
++    Q_PROPERTY(bool mirrorOnAllScreens READ mirrorOnAllScreens WRITE setMirrorOnAllScreens NOTIFY mirrorOnAllScreensChanged)
++
+ 
+ public:
+     enum VisibilityMode {
+@@ -170,7 +175,7 @@ public:
+     explicit PanelView(ShellCorona *corona, QScreen *targetScreen = nullptr, QWindow *parent = nullptr);
+     ~PanelView() override;
+ 
+-    bool hasConfig();
++    bool hasConfig() const;
+     KConfigGroup resolutionIndependentConfig();
+     KConfigGroup resolutionDependentConfig();
+     KConfigGroup configDefaults() const;
+@@ -200,6 +205,9 @@ public:
+     bool floatingApplets() const;
+     void setFloatingApplets(bool floatingApplets);
+ 
++    bool mirrorOnAllScreens() const;
++    void setMirrorOnAllScreens(bool mirror);
++
+     int minThickness() const;
+ 
+     QRect relativeConfigRect() const;
+@@ -273,6 +281,7 @@ Q_SIGNALS:
+     void enabledBordersChanged();
+     void floatingChanged();
+     void floatingAppletsChanged();
++    void mirrorOnAllScreensChanged();
+     void minThicknessChanged();
+ 
+     void geometryChanged();
+@@ -319,6 +328,7 @@ private:
+     void positionAndResizePanel();
+     void integrateScreen();
+     void updateEditModeLabel();
++    void markClosing();
+     bool containmentContainsPosition(const QPointF &point) const;
+     QPointF positionAdjustedForContainment(const QPointF &point) const;
+     bool edgeActivated() const;
+@@ -344,10 +354,12 @@ private:
+     bool m_initCompleted;
+     bool m_floating;
+     bool m_floatingApplets;
++    bool m_mirrorOnAllScreens = false;
+     bool m_containsMouse = false;
+     bool m_containsDrag = false;
+     bool m_fakeEventPending = false;
+     bool m_touchingWindow = false;
++    bool m_closing = false;
+     Qt::Alignment m_alignment;
+     QPointer<PlasmaQuick::ConfigView> m_appletConfigView;
+     QPointer<PlasmaQuick::PopupPlasmaWindow> m_panelConfigView;
+@@ -367,4 +379,6 @@ private:
+     AutoHideScreenEdge *m_autoHideScreenEdge = nullptr;
+ 
+     static const int STRUTSTIMERDELAY = 200;
++
++    friend class PanelMirrorManager;
+ };
+diff --git a/shell/scripting/panel.cpp b/shell/scripting/panel.cpp
+index b60a3f4..6f6bd64 100644
+--- a/shell/scripting/panel.cpp
++++ b/shell/scripting/panel.cpp
+@@ -374,6 +374,24 @@ void Panel::setFloatingApplets(bool floatingApplets)
+     }
+ }
+ 
++bool Panel::mirrorOnAllScreens() const
++{
++    if (panel()) {
++        return panel()->mirrorOnAllScreens();
++    } else {
++        return panelConfig().parent().readEntry("mirrorOnAllScreens", false);
++    }
++}
++
++void Panel::setMirrorOnAllScreens(bool mirror)
++{
++    if (panel()) {
++        panel()->setMirrorOnAllScreens(mirror);
++    } else {
++        panelConfig().parent().writeEntry("mirrorOnAllScreens", mirror);
++    }
++}
++
+ QString Panel::opacity() const
+ {
+     int opacity;
+diff --git a/shell/scripting/panel.h b/shell/scripting/panel.h
+index 47b0c2b..0ac9a2b 100644
+--- a/shell/scripting/panel.h
++++ b/shell/scripting/panel.h
+@@ -44,6 +44,7 @@ class Panel : public Containment
+     Q_PROPERTY(QString hiding READ hiding WRITE setHiding)
+     Q_PROPERTY(bool floating READ floating WRITE setFloating)
+     Q_PROPERTY(bool floatingApplets READ floatingApplets WRITE setFloatingApplets)
++    Q_PROPERTY(bool mirrorOnAllScreens READ mirrorOnAllScreens WRITE setMirrorOnAllScreens)
+     Q_PROPERTY(QString opacity READ opacity WRITE setOpacity)
+ 
+ public:
+@@ -83,6 +84,9 @@ public:
+     bool floatingApplets() const;
+     void setFloatingApplets(bool floatingApplets);
+ 
++    bool mirrorOnAllScreens() const;
++    void setMirrorOnAllScreens(bool mirror);
++
+     QString opacity() const;
+     void setOpacity(const QString &mode);
+ 
+diff --git a/shell/scripting/scriptengine_v1.cpp b/shell/scripting/scriptengine_v1.cpp
+index f99d1ee..1de6cf8 100644
+--- a/shell/scripting/scriptengine_v1.cpp
++++ b/shell/scripting/scriptengine_v1.cpp
+@@ -421,6 +421,10 @@ QJSValue ScriptEngine::V1::loadSerializedLayout(const QJSValue &data)
+                 loadSerializedConfigs(applet, appletData.property(u"config"_s));
+             }
+         };
++
++        if (panelData.property(u"mirrorOnAllScreens"_s).toBool()) {
++            panel->setMirrorOnAllScreens(true);
++        }
+     };
+ 
+     return {};
+@@ -440,8 +444,9 @@ QJSValue ScriptEngine::V1::panelById(const QJSValue &idParam) const
+ 
+     const quint32 id = idParam.toInt();
+ 
++    auto *shellCorona = qobject_cast<ShellCorona *>(m_engine->m_corona);
+     for (const auto conts = m_engine->m_corona->containments(); Plasma::Containment * c : conts) {
+-        if (c->id() == id && isPanel(c)) {
++        if (c->id() == id && isPanel(c) && (!shellCorona || !shellCorona->isMirroredPanel(c))) {
+             return m_engine->wrap(c);
+         }
+     }
+@@ -476,8 +481,9 @@ QJSValue ScriptEngine::V1::panels() const
+ 
+     const auto result = m_engine->m_corona->containments();
+ 
++    auto *shellCorona = qobject_cast<ShellCorona *>(m_engine->m_corona);
+     for (const auto c : result) {
+-        if (isPanel(c)) {
++        if (isPanel(c) && (!shellCorona || !shellCorona->isMirroredPanel(c))) {
+             panels.setProperty(count, m_engine->wrap(c));
+             ++count;
+         }
+diff --git a/shell/shellcontainmentconfig.cpp b/shell/shellcontainmentconfig.cpp
+index 5bc79a9..735ef78 100644
+--- a/shell/shellcontainmentconfig.cpp
++++ b/shell/shellcontainmentconfig.cpp
+@@ -93,6 +93,9 @@ void ScreenPoolModel::load()
+ 
+     QSet<int> unknownScreenIds;
+     for (auto *cont : m_corona->containments()) {
++        if (m_corona->isMirroredPanel(cont)) {
++            continue;
++        }
+         connect(cont, &Plasma::Containment::destroyedChanged, this, &ScreenPoolModel::load, Qt::UniqueConnection);
+         if (!cont->destroyed()) {
+             unknownScreenIds.insert(cont->screen());
+@@ -339,8 +342,8 @@ void ShellContainmentModel::load()
+     m_edgeCount.clear();
+ 
+     for (const auto *cont : m_corona->containments()) {
+-        // Skip the systray
+-        if (qobject_cast<Plasma::Applet *>(cont->parent())) {
++        // Skip the systray and ephemeral mirrored panels
++        if (qobject_cast<Plasma::Applet *>(cont->parent()) || m_corona->isMirroredPanel(cont)) {
+             continue;
+         }
+         // Only allow current activity for now (panels always go in)
+diff --git a/shell/shellcorona.cpp b/shell/shellcorona.cpp
+index 24643ce..8c38609 100644
+--- a/shell/shellcorona.cpp
++++ b/shell/shellcorona.cpp
+@@ -57,6 +57,7 @@
+ #include "kconfigloader.h"
+ #include "kconfigpropertymap.h"
+ #include "osd.h"
++#include "panelmirrormanager.h"
+ #include "panelview.h"
+ #include "plasmashelladaptor.h"
+ #include "screenpool.h"
+@@ -111,6 +112,7 @@ ShellCorona::ShellCorona(QObject *parent)
+     , m_addPanelAction(nullptr)
+     , m_addPanelsMenu(nullptr)
+     , m_closingDown(false)
++    , m_panelMirrorManager(new PanelMirrorManager(this))
+     , m_strutManager(new StrutManager(this))
+     , m_shellContainmentConfig(nullptr)
+ {
+@@ -164,6 +166,7 @@ void ShellCorona::init()
+     connect(qApp, &QCoreApplication::aboutToQuit, this, [this]() {
+         // saveLayout is a slot but arguments not compatible
+         m_closingDown = true;
++        m_panelMirrorManager->destroyAll(true);
+         saveLayout();
+     });
+ 
+@@ -302,6 +305,7 @@ void ShellCorona::init()
+ ShellCorona::~ShellCorona()
+ {
+     m_closingDown = true;
++    m_panelMirrorManager->destroyAll(true);
+     destroyDesktopsAndPanels();
+ 
+     while (!containments().isEmpty()) {
+@@ -468,7 +472,7 @@ QByteArray ShellCorona::dumpCurrentLayoutJS() const
+     QJsonArray panelsJsonArray;
+ 
+     for (Plasma::Containment *cont : containments) {
+-        if (!isPanel(cont)) {
++        if (!isPanel(cont) || m_panelMirrorManager->isMirror(cont)) {
+             continue;
+         }
+ 
+@@ -496,6 +500,9 @@ QByteArray ShellCorona::dumpCurrentLayoutJS() const
+             panelJson.insert(u"alignment", alignment == Qt::AlignRight ? u"right"_s : alignment == Qt::AlignCenter ? u"center"_s : u"left"_s);
+             panelJson.insert(u"floating"_s, view->floating());
+             panelJson.insert(u"floatingApplets"_s, view->floatingApplets());
++            if (view->mirrorOnAllScreens()) {
++                panelJson.insert(u"mirrorOnAllScreens"_s, true);
++            }
+ 
+             switch (view->visibilityMode()) {
+             case PanelView::AutoHide:
+@@ -802,6 +809,8 @@ void ShellCorona::load()
+     // Make sure all containments have screen numbers starting from 0 and are sequential
+     sanitizeScreenLayout(configFileName);
+ 
++    m_panelMirrorManager->purgeStaleMirrors(configFileName);
++
+     loadLayout(configFileName);
+ 
+     checkActivities();
+@@ -980,6 +989,7 @@ void ShellCorona::unload()
+         return;
+     }
+ 
++    m_panelMirrorManager->destroyAll(true);
+     destroyDesktopsAndPanels();
+     m_activityContainmentPlugins.clear();
+ 
+@@ -1322,6 +1332,7 @@ void ShellCorona::removeDesktop(DesktopView *desktopView)
+         m_desktopViewForScreen.erase(result);
+     }
+ 
++    QList<Plasma::Containment *> mirrorsToDestroy;
+     QMutableMapIterator<const Plasma::Containment *, PanelView *> it(m_panelViews);
+ 
+     while (it.hasNext()) {
+@@ -1329,9 +1340,13 @@ void ShellCorona::removeDesktop(DesktopView *desktopView)
+         PanelView *panelView = it.value();
+ 
+         if (panelView->containment()->screen() == screenId) {
+-            m_waitingPanels << panelView->containment();
+-            it.remove();
+-            panelView->destroy();
++            if (m_panelMirrorManager->isMirror(panelView->containment())) {
++                mirrorsToDestroy << panelView->containment();
++            } else {
++                m_waitingPanels << panelView->containment();
++                it.remove();
++                panelView->destroy();
++            }
+             if (m_screensWithUiReady.contains(screenId)) {
+                 m_screensWithUiReady.remove(screenId);
+                 if (wasReady) {
+@@ -1342,6 +1357,10 @@ void ShellCorona::removeDesktop(DesktopView *desktopView)
+         }
+     }
+ 
++    for (Plasma::Containment *mirror : mirrorsToDestroy) {
++        m_panelMirrorManager->destroyMirror(mirror);
++    }
++
+     desktopView->destroy();
+ 
+     checkAllDesktopsUiReady();
+@@ -1435,17 +1454,24 @@ void ShellCorona::handleScreenOrderChanged(QList<QScreen *> screens)
+     // Doing it here as m_panelViews might already have been modified by the step before
+     auto allPanels = m_panelViews.values();
+     m_panelViews.clear();
++    QList<Plasma::Containment *> mirrorsToDestroy;
+     for (auto *v : allPanels) {
+         const int screenNumber = v->containment()->screen();
+         if (screenNumber >= 0 && screenNumber < screens.count()) {
+             v->setScreenToFollow(screens[screenNumber]);
+             v->setVisible(true);
+             m_panelViews[v->containment()] = v;
++        } else if (m_panelMirrorManager->isMirror(v->containment())) {
++            m_panelViews[v->containment()] = v;
++            mirrorsToDestroy << v->containment();
+         } else {
+             m_waitingPanels << v->containment();
+             v->destroy();
+         }
+     }
++    for (Plasma::Containment *mirror : mirrorsToDestroy) {
++        m_panelMirrorManager->destroyMirror(mirror);
++    }
+ 
+     // Second: add everything that wasn't there yet
+     for (auto *s : screens) {
+@@ -1465,6 +1491,8 @@ void ShellCorona::handleScreenOrderChanged(QList<QScreen *> screens)
+     }
+ 
+     CHECK_SCREEN_INVARIANTS
++
++    m_panelMirrorManager->reconcile();
+ }
+ 
+ void ShellCorona::addOutput(QScreen *screen)
+@@ -1590,6 +1618,7 @@ void ShellCorona::createWaitingPanels()
+ 
+     QList<QPointer<Plasma::Containment>> stillWaitingPanels;
+ 
++    QList<PanelView *> createdPanels;
+     for (Plasma::Containment *cont : std::as_const(m_waitingPanels)) {
+         // ignore non existing (yet?) screens
+         int requestedScreen = cont->screen();
+@@ -1610,16 +1639,19 @@ void ShellCorona::createWaitingPanels()
+         if (panel->rendererInterface()->graphicsApi() != QSGRendererInterface::Software) {
+             connect(panel, &QQuickWindow::sceneGraphError, this, &ShellCorona::glInitializationFailed);
+         }
+-        auto rectNotify = [this, panel]() {
+-            Q_ASSERT(qobject_cast<PanelView *>(panel)); // https://bugreports.qt.io/browse/QTBUG-118841
+-            if (!m_screenReorderInProgress && panel->containment()) {
+-                Q_EMIT availableScreenRectChanged(panel->containment()->screen());
++        auto rectNotify = [this, panel = QPointer{panel}, cont = QPointer{cont}]() {
++            if (!panel || !cont || m_panelViews.value(cont) != panel) {
++                return;
++            }
++            if (!m_screenReorderInProgress) {
++                Q_EMIT availableScreenRectChanged(cont->screen());
+             }
+         };
+ 
+         m_panelViews[cont] = panel;
+         panel->setContainment(cont);
+         Q_EMIT cont->screenGeometryChanged(cont->screenGeometry());
++        createdPanels << panel;
+ 
+         rectNotify();
+ 
+@@ -1630,16 +1662,13 @@ void ShellCorona::createWaitingPanels()
+         connect(panel, &PanelView::thicknessChanged, this, rectNotify);
+         connect(panel, &PanelView::userConfiguringChanged, this, &ShellCorona::panelBeingConfiguredChanged);
+ 
+-        auto checkUiReady = [this, panel = QPointer{panel}](bool visible) {
++        auto checkUiReady = [this, panel = QPointer{panel}, cont = QPointer{cont}]() {
+             // Be mindful of what you capture in this lambda. At the time of writing the connects only ensures 'this'
+             // is still alive. Panel may not be, so weak pointer it.
+-            if (!panel) {
+-                return;
+-            }
+-            if (!panel->containment()) {
++            if (!panel || !cont || m_panelViews.value(cont) != panel) {
+                 return;
+             }
+-            const int screen = panel->containment()->screen();
++            const int screen = cont->screen();
+             const bool newLayoutReady = isScreenUiReady(screen);
+             if (m_screensWithUiReady.contains(screen) != newLayoutReady) {
+                 if (newLayoutReady) {
+@@ -1654,12 +1683,21 @@ void ShellCorona::createWaitingPanels()
+         connect(panel, &QWindow::visibleChanged, this, checkUiReady);
+     }
+     m_waitingPanels = stillWaitingPanels;
++
++    for (PanelView *view : createdPanels) {
++        m_panelMirrorManager->onPanelViewCreated(view);
++    }
++    if (!m_screenReorderInProgress && !m_deferMirrorReconcile) {
++        m_panelMirrorManager->reconcile();
++    }
+ }
+ 
+ void ShellCorona::panelContainmentDestroyed(QObject *obj)
+ {
+     auto *cont = static_cast<Plasma::Containment *>(obj);
+ 
++    m_panelMirrorManager->onContainmentDestroyed(cont);
++
+     if (!m_panelViews.contains(cont)) {
+         return;
+     }
+@@ -1692,11 +1730,19 @@ void ShellCorona::handleContainmentAdded(Plasma::Containment *c)
+     // If "undo" is pressed, destroyedChanged(false) will be called, so we
+     // add the PanelView back.
+     connect(c, &Plasma::Containment::destroyedChanged, this, [this, c](bool destroyed) {
++        if (m_panelMirrorManager->isMirror(c) || (!destroyed && c->config().readEntry(u"mirroredFrom"_s, 0u) != 0)) {
++            m_panelMirrorManager->destroyMirror(c);
++            return;
++        }
+         if (!destroyed) {
++            QScopedValueRollback defer(m_deferMirrorReconcile, true);
+             this->m_waitingPanels << c;
+             this->createWaitingPanels();
++            QMetaObject::invokeMethod(m_panelMirrorManager, &PanelMirrorManager::reconcile, Qt::QueuedConnection);
+             return;
+         }
++        const bool wasMirror = m_panelMirrorManager->isMirror(c);
++        m_panelMirrorManager->onContainmentDestroyed(c);
+         auto view = this->m_panelViews.take(c);
+         if (view) {
+             view->disconnect(this);
+@@ -1705,6 +1751,9 @@ void ShellCorona::handleContainmentAdded(Plasma::Containment *c)
+                 Q_EMIT availableScreenRectChanged(c->screen());
+             }
+         }
++        if (!wasMirror && !m_closingDown && !m_screenReorderInProgress) {
++            m_panelMirrorManager->reconcile();
++        }
+         const QString snapshotPath = containmentPreviewPath(c);
+         if (!snapshotPath.isEmpty()) {
+             QFile f(snapshotPath);
+@@ -2429,117 +2478,67 @@ void ShellCorona::addPanel(QAction *action)
+ 
+ void ShellCorona::clonePanelTo(PanelView *oldPanelView, Plasma::Types::Location location, QScreen *wantedScreen)
+ {
+-    Plasma::Containment *targetPanel = createContainment(QStringLiteral("org.kde.panel"));
+-    if (!targetPanel) {
+-        return;
+-    }
+-
+-    // We copy all the containment configuration options, we add the same
+-    // applet as the old panel, and we make sure to change the old applet
+-    // ids to new ones.
+-
+     auto *oldPanel = oldPanelView->containment();
+-
+-    KConfigGroup oldPanelConfig = oldPanel->config();
+-    KConfigGroup targetConfig = targetPanel->config();
+-    oldPanelConfig.copyTo(&targetConfig);
+-
+-    KConfigGroup targetAppletsConfig = targetConfig.group(QStringLiteral("Applets"));
+-    KConfigGroup targetGeneralConfig = targetConfig.group(QStringLiteral("General"));
+-    QString appletsOrder = targetGeneralConfig.readEntry(QStringLiteral("AppletOrder"), QStringLiteral());
+-    QStringList appletsOrderList = appletsOrder.split(QStringLiteral(";"));
+-
+-    for (auto applet : oldPanel->applets()) {
+-        auto newApplet = targetPanel->createApplet(applet->pluginName());
+-
+-        for (int i = 0; i < appletsOrderList.size(); ++i) {
+-            if (appletsOrderList[i] == QString::number(applet->id())) {
+-                appletsOrderList[i] = QString::number(newApplet->id());
+-            }
++    if (auto *master = m_panelMirrorManager->masterFor(oldPanel)) {
++        if (PanelView *masterView = panelView(master)) {
++            oldPanel = master;
++            oldPanelView = masterView;
+         }
+-
+-        KConfigGroup oldAppletConfig = targetAppletsConfig.group(QString::number(applet->id()));
+-        KConfigGroup newAppletConfig = targetAppletsConfig.group(QString::number(newApplet->id()));
+-
+-        auto *oldTrayContainment = qobject_cast<Plasma::Containment *>(applet);
+-        auto *newTrayContainment = qobject_cast<Plasma::Containment *>(newApplet);
+-        if (oldTrayContainment && newTrayContainment && newTrayContainment->pluginName() == u"org.kde.plasma.systemtray") {
+-            auto newTrayConfig = newTrayContainment->config();
+-            auto oldTrayConfig = oldTrayContainment->config();
+-            oldTrayConfig.copyTo(&newTrayConfig);
+-
+-            for (auto oldTrayApplet : oldTrayContainment->applets()) {
+-                auto oldTrayAppletConfig = newTrayConfig.group(QStringLiteral("Applets")).group(QString::number(oldTrayApplet->id()));
+-                KConfigGroup newTrayAppletConfig;
+-
+-                Plasma::Applet *newTrayApplet = nullptr;
+-
+-                for (auto a : newTrayContainment->applets()) {
+-                    if (oldTrayApplet->pluginName() == a->pluginName()) {
+-                        newTrayApplet = a;
+-                    }
+-                }
+-
+-                if (newTrayApplet == nullptr) {
+-                    newTrayApplet = newTrayContainment->createApplet(oldTrayApplet->pluginName());
+-                }
+-
+-                newTrayAppletConfig = newTrayConfig.group(QStringLiteral("Applets")).group(QString::number(newTrayApplet->id()));
+-                oldTrayAppletConfig.copyTo(&newTrayAppletConfig);
+-
+-                if (applicationConfig()->group(QStringLiteral("Applets")).hasGroup(QString::number(oldTrayApplet->id()))) {
+-                    auto oldCoronaConfig = applicationConfig()->group(QStringLiteral("Applets")).group(QString::number(oldTrayApplet->id()));
+-                    auto newCoronaConfig = applicationConfig()->group(QStringLiteral("Applets")).group(QString::number(newTrayApplet->id()));
+-                    oldCoronaConfig.copyTo(&newCoronaConfig);
+-                }
+-
+-                Q_EMIT newTrayApplet->configScheme()->configChanged();
+-                oldTrayAppletConfig.deleteGroup();
+-            }
+-            Q_EMIT newTrayContainment->configScheme()->configChanged();
+-        } else {
+-            // All the applet ids are different, so we re-parent their settings.
+-            oldAppletConfig.copyTo(&newAppletConfig);
+-
+-            if (applicationConfig()->group(QStringLiteral("Applets")).hasGroup(QString::number(applet->id()))) {
+-                auto oldCoronaConfig = applicationConfig()->group(QStringLiteral("Applets")).group(QString::number(applet->id()));
+-                auto newCoronaConfig = applicationConfig()->group(QStringLiteral("Applets")).group(QString::number(newApplet->id()));
+-                oldCoronaConfig.copyTo(&newCoronaConfig);
+-            }
+-        }
+-        oldAppletConfig.deleteGroup();
+-        newApplet->configChanged();
++    }
++    Plasma::Containment *targetPanel = createContainment(oldPanel->pluginName());
++    if (!targetPanel) {
++        return;
+     }
+ 
+-    targetGeneralConfig.writeEntry("AppletOrder", appletsOrderList.join(QStringLiteral(";")));
++    PanelMirrorManager::populateClonedPanel(applicationConfig(), oldPanel, targetPanel);
+ 
+-    Q_ASSERT(targetPanel);
+-    // The screen is what the panel is restored on, so the copy gets the screen it is made for.
+     const uint targetScreen = wantedScreen ? m_screenPool->idForScreen(wantedScreen).value_or(oldPanel->screen()) : oldPanel->screen();
+     targetPanel->setScreen(targetScreen);
++    const Plasma::Types::Location targetLocation = wantedScreen ? location : oldPanel->location();
++    targetPanel->setLocation(targetLocation);
++    targetPanel->setFormFactor(
++        wantedScreen ? (targetLocation == Plasma::Types::LeftEdge || targetLocation == Plasma::Types::RightEdge ? Plasma::Types::Vertical
++                                                                                                                : Plasma::Types::Horizontal)
++                     : oldPanel->formFactor());
+     m_waitingPanels << targetPanel;
+-    // immediately create the panel here so that we have access to the panel view
+     createWaitingPanels();
+ 
+-    // Now that we created the Panel View too, we will copy its
+-    // config files; this includes alignment, thickness, and such.
+     if (m_panelViews.contains(targetPanel)) {
+         PanelView *targetPanelView = m_panelViews.value(targetPanel);
+ 
+         KConfigGroup viewConfig = oldPanelView->resolutionIndependentConfig();
+         KConfigGroup targetViewConfig = targetPanelView->resolutionIndependentConfig();
+-
+         viewConfig.copyTo(&targetViewConfig);
++        targetViewConfig.deleteEntry("mirrorOnAllScreens");
+ 
+         if (wantedScreen) {
+             targetPanelView->setScreenToFollow(wantedScreen);
+-            targetPanel->setLocation(location);
+         }
+-
+         targetPanelView->restore();
++        m_panelMirrorManager->reconcile();
+     }
+ }
+ 
++void ShellCorona::setPanelMirrored(Plasma::Containment *master, bool mirrored)
++{
++    m_panelMirrorManager->setMirrored(master, mirrored);
++}
++
++bool ShellCorona::isMirroredPanel(const Plasma::Containment *containment) const
++{
++    return m_panelMirrorManager->isMirror(containment);
++}
++
++Plasma::Containment *ShellCorona::mirrorMaster(const Plasma::Containment *mirror) const
++{
++    return m_panelMirrorManager->masterFor(mirror);
++}
++
++void ShellCorona::syncMirroredPanelView(PanelView *mirrorView)
++{
++    m_panelMirrorManager->syncViewForMirror(mirrorView);
++}
++
+ bool ShellCorona::shouldPanelReserveSpace(PanelView *panel)
+ {
+     PanelView *thickestVisiblePanel = nullptr;
+@@ -2679,6 +2678,7 @@ void ShellCorona::setScreenForContainment(Plasma::Containment *containment, uint
+             // Didn't have a view, createWaitingPanels() will create it if needed
+             createWaitingPanels();
+         }
++        m_panelMirrorManager->reconcile();
+ 
+     } else {
+         // Desktop case: a bit more complicate because we may have to swap
+diff --git a/shell/shellcorona.h b/shell/shellcorona.h
+index a85cd9a..addca35 100644
+--- a/shell/shellcorona.h
++++ b/shell/shellcorona.h
+@@ -22,6 +22,7 @@
+ #include <KPackage/Package>
+ 
+ class DesktopView;
++class PanelMirrorManager;
+ class PanelView;
+ class QMenu;
+ class QScreen;
+@@ -83,6 +84,10 @@ public:
+     Q_INVOKABLE QStringList availableActivities() const;
+ 
+     void clonePanelTo(PanelView *panel, Plasma::Types::Location location, QScreen *screen);
++    void setPanelMirrored(Plasma::Containment *master, bool mirrored);
++    bool isMirroredPanel(const Plasma::Containment *containment) const;
++    Plasma::Containment *mirrorMaster(const Plasma::Containment *mirror) const;
++    void syncMirroredPanelView(PanelView *mirrorView);
+     bool shouldPanelReserveSpace(PanelView *panel);
+ 
+     PanelView *panelView(Plasma::Containment *containment) const;
+@@ -328,13 +333,16 @@ private:
+     QPointer<KWayland::Client::PlasmaWindow> m_previousPlasmaWindow;
+     bool m_closingDown : 1;
+     bool m_screenReorderInProgress = false;
++    bool m_deferMirrorReconcile = false;
+     QString m_testModeLayout;
+     Plasma::Applet *m_showingAlternatives = nullptr;
+ 
++    PanelMirrorManager *m_panelMirrorManager;
+     StrutManager *m_strutManager;
+     QPointer<ShellContainmentConfig> m_shellContainmentConfig;
+     // The set of all the screens which have both the desktop and all panels (if any) fully loaded
+     QSet<uint> m_screensWithUiReady;
++    friend class PanelMirrorManager;
+     friend class ShellTest;
+ };
+ 
+diff --git a/shell/panelmirrormanager.h b/shell/panelmirrormanager.h
+new file mode 100644
+--- /dev/null
++++ b/shell/panelmirrormanager.h
+@@ -0,0 +1,90 @@
++/*
++    SPDX-FileCopyrightText: 2026 Laszlo Toth <lavx@lavx.hu>
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++#pragma once
++
++#include <KSharedConfig>
++#include <QHash>
++#include <QObject>
++#include <QPointer>
++#include <QSet>
++
++class PanelView;
++class ShellCorona;
++
++namespace Plasma
++{
++class Applet;
++class Containment;
++}
++
++class PanelMirrorManager : public QObject
++{
++    Q_OBJECT
++
++public:
++    explicit PanelMirrorManager(ShellCorona *corona);
++    ~PanelMirrorManager() override;
++
++    void purgeStaleMirrors(const QString &configFileName);
++    void setMirrored(Plasma::Containment *master, bool mirrored);
++    void reconcile();
++
++    void destroyMirror(Plasma::Containment *mirror, bool deleteImmediately = false);
++    void destroyMirrorsForMaster(Plasma::Containment *master);
++    void destroyAll(bool deleteImmediately = false);
++
++    bool isMirror(const Plasma::Containment *containment) const;
++    Plasma::Containment *masterFor(const Plasma::Containment *mirror) const;
++
++    void onPanelViewCreated(PanelView *view);
++    void onContainmentDestroyed(Plasma::Containment *containment);
++    void syncViewForMirror(PanelView *mirrorView);
++
++    static void copyAppletConfig(const KSharedConfig::Ptr &appConfig, Plasma::Applet *source, Plasma::Applet *target, bool syncSubApplets = true);
++    static void populateClonedPanel(const KSharedConfig::Ptr &appConfig,
++                                    Plasma::Containment *source,
++                                    Plasma::Containment *target,
++                                    QHash<uint, uint> *idMap = nullptr);
++    static void remapAppletOrder(Plasma::Containment *source, Plasma::Containment *target, const QHash<uint, uint> &idMap);
++
++private:
++    struct MirrorEntry {
++        QPointer<Plasma::Containment> master;
++        QHash<uint, uint> appletIdMap; // masterAppletId -> mirrorAppletId
++    };
++
++    Plasma::Containment *groupMaster(const Plasma::Containment *panel) const;
++    QList<Plasma::Containment *> groupPeers(Plasma::Containment *source) const;
++    uint masterAppletId(const Plasma::Containment *panel, uint appletId) const;
++    uint peerAppletId(const Plasma::Containment *panel, uint masterId) const;
++    QHash<uint, uint> buildIdMap(const Plasma::Containment *source, const Plasma::Containment *target) const;
++    QObject *ensureScope(Plasma::Containment *panel);
++    void decrementOrderSuppress(Plasma::Containment *panel);
++    void propagateAppletAdded(Plasma::Containment *panel, Plasma::Applet *applet);
++
++    void connectSyncedContainment(Plasma::Containment *panel);
++    void connectMasterView(PanelView *masterView);
++    void connectSyncedApplet(Plasma::Containment *panel, Plasma::Applet *applet, QObject *scope);
++    void syncAppletFrom(Plasma::Containment *sourcePanel, Plasma::Applet *sourceApplet);
++    void syncSubAppletFrom(Plasma::Containment *sourcePanel, Plasma::Containment *sourceTray, Plasma::Applet *subApplet);
++    void syncOrderFrom(Plasma::Containment *sourcePanel);
++    void syncViewProperties(PanelView *masterView, PanelView *mirrorView);
++    bool hasPanelAt(uint screenId, int location, const Plasma::Containment *exclude = nullptr, bool nonMirrorOnly = false) const;
++    void createMirrorOnScreen(Plasma::Containment *master, PanelView *masterView, uint screenId);
++
++    ShellCorona *const m_corona;
++    QHash<Plasma::Containment *, MirrorEntry> m_mirrors;
++    QHash<Plasma::Containment *, QPointer<QObject>> m_syncScopes;
++    QHash<Plasma::Containment *, int> m_suppressOrderCount;
++    QSet<const PanelView *> m_connectedViews;
++    QSet<const Plasma::Applet *> m_wiredApplets;
++    QSet<const Plasma::Applet *> m_removingApplets;
++    bool m_syncing = false;
++    bool m_reconciling = false;
++
++    friend class ShellTest;
++};
+diff --git a/shell/panelmirrormanager.cpp b/shell/panelmirrormanager.cpp
+new file mode 100644
+--- /dev/null
++++ b/shell/panelmirrormanager.cpp
+@@ -0,0 +1,1248 @@
++/*
++    SPDX-FileCopyrightText: 2026 Laszlo Toth <lavx@lavx.hu>
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++#include "panelmirrormanager.h"
++
++#include <QAction>
++#include <QQuickItem>
++#include <QScopedValueRollback>
++#include <QScreen>
++#include <QSet>
++#include <QTimer>
++
++#include <KConfigGroup>
++#include <Plasma/Applet>
++#include <Plasma/Containment>
++#include <PlasmaQuick/AppletQuickItem>
++
++#include "desktopview.h"
++#include "kconfigloader.h"
++#include "kconfigpropertymap.h"
++#include "panelview.h"
++#include "screenpool.h"
++#include "shellcorona.h"
++
++using namespace Qt::StringLiterals;
++
++namespace
++{
++void copyTopLevelEntries(const KConfigGroup &src, KConfigGroup &dst, const QSet<QString> &skipKeys = {})
++{
++    const QStringList existingKeys = dst.keyList();
++    for (const QString &key : existingKeys) {
++        if (!skipKeys.contains(key) && !src.hasKey(key)) {
++            dst.deleteEntry(key);
++        }
++    }
++    const auto entries = src.entryMap();
++    for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
++        if (!skipKeys.contains(it.key())) {
++            dst.writeEntry(it.key(), it.value());
++        }
++    }
++}
++
++void copyNonAppletSubgroups(const KConfigGroup &src, KConfigGroup &dst)
++{
++    const QStringList srcGroups = src.groupList();
++    const QStringList dstGroups = dst.groupList();
++    for (const QString &groupName : dstGroups) {
++        if (groupName != u"Applets"_s && groupName != u"Shortcuts"_s && !srcGroups.contains(groupName)) {
++            dst.group(groupName).deleteGroup();
++        }
++    }
++    for (const QString &groupName : srcGroups) {
++        if (groupName == u"Applets"_s || groupName == u"Shortcuts"_s) {
++            continue;
++        }
++        KConfigGroup dstSub = dst.group(groupName);
++        dstSub.deleteGroup();
++        src.group(groupName).copyTo(&dstSub);
++    }
++}
++
++void collectContainmentIds(Plasma::Containment *panel, QList<uint> &nestedIds, QList<uint> &appletIds)
++{
++    for (Plasma::Applet *applet : panel->applets()) {
++        appletIds << applet->id();
++        if (auto *nested = qobject_cast<Plasma::Containment *>(applet)) {
++            nestedIds << nested->id();
++            for (Plasma::Applet *sub : nested->applets()) {
++                appletIds << sub->id();
++            }
++        }
++    }
++}
++
++void cleanupContainmentConfig(const KSharedConfig::Ptr &coronaConfig,
++                              const KSharedConfig::Ptr &appConfig,
++                              uint containmentId,
++                              const QList<uint> &nestedIds,
++                              const QList<uint> &appletIds,
++                              bool syncImmediately)
++{
++    KConfigGroup containments(coronaConfig, u"Containments"_s);
++    containments.group(QString::number(containmentId)).deleteGroup();
++    for (uint nestedId : nestedIds) {
++        containments.group(QString::number(nestedId)).deleteGroup();
++    }
++
++    KConfigGroup views(appConfig, u"PlasmaViews"_s);
++    views.group(u"Panel %1"_s.arg(containmentId)).deleteGroup();
++
++    KConfigGroup coronaApplets(appConfig, u"Applets"_s);
++    for (uint appletId : appletIds) {
++        coronaApplets.group(QString::number(appletId)).deleteGroup();
++    }
++
++    if (syncImmediately) {
++        coronaConfig->sync();
++        appConfig->sync();
++    }
++}
++
++void cleanupAppletConfig(const KSharedConfig::Ptr &coronaConfig,
++                         const KSharedConfig::Ptr &appConfig,
++                         uint panelId,
++                         uint appletId,
++                         const QList<uint> &nestedIds,
++                         const QList<uint> &subAppletIds)
++{
++    KConfigGroup containments(coronaConfig, u"Containments"_s);
++    containments.group(QString::number(panelId)).group(u"Applets"_s).group(QString::number(appletId)).deleteGroup();
++    for (uint nestedId : nestedIds) {
++        containments.group(QString::number(nestedId)).deleteGroup();
++    }
++
++    KConfigGroup coronaApplets(appConfig, u"Applets"_s);
++    coronaApplets.group(QString::number(appletId)).deleteGroup();
++    for (uint subId : subAppletIds) {
++        coronaApplets.group(QString::number(subId)).deleteGroup();
++    }
++}
++
++bool usesLiveQmlOrder(Plasma::Containment *panel)
++{
++    const auto *cfg = panel->configuration();
++    return panel->isUiReady() && cfg && cfg->contains(u"AppletOrder"_s);
++}
++} // namespace
++
++PanelMirrorManager::PanelMirrorManager(ShellCorona *corona)
++    : QObject(corona)
++    , m_corona(corona)
++{
++}
++
++PanelMirrorManager::~PanelMirrorManager() = default;
++
++void PanelMirrorManager::purgeStaleMirrors(const QString &configFileName)
++{
++    KSharedConfig::Ptr config = KSharedConfig::openConfig(configFileName);
++    KConfigGroup containments(config, u"Containments"_s);
++    KConfigGroup views(m_corona->applicationConfig(), u"PlasmaViews"_s);
++    KConfigGroup coronaApplets(m_corona->applicationConfig(), u"Applets"_s);
++
++    bool purged = false;
++    QStringList nestedToDelete;
++    const QStringList groupNames = containments.groupList();
++    for (const QString &groupName : groupNames) {
++        KConfigGroup contGroup = containments.group(groupName);
++        if (contGroup.readEntry(u"mirroredFrom"_s, 0u) == 0) {
++            continue;
++        }
++        views.group(u"Panel %1"_s.arg(groupName)).deleteGroup();
++        const KConfigGroup appletsGroup(&contGroup, u"Applets"_s);
++        for (const QString &appletId : appletsGroup.groupList()) {
++            coronaApplets.group(appletId).deleteGroup();
++            const KConfigGroup appletGroup(&appletsGroup, appletId);
++            const QString systrayId = appletGroup.group(u"Configuration"_s).readEntry(u"SystrayContainmentId"_s, QString());
++            if (!systrayId.isEmpty()) {
++                nestedToDelete << systrayId;
++            }
++            const KConfigGroup subApplets(&appletGroup, u"Applets"_s);
++            for (const QString &subId : subApplets.groupList()) {
++                coronaApplets.group(subId).deleteGroup();
++            }
++        }
++        contGroup.deleteGroup();
++        purged = true;
++    }
++
++    for (const QString &nestedId : nestedToDelete) {
++        containments.group(nestedId).deleteGroup();
++    }
++
++    if (purged) {
++        config->sync();
++        m_corona->applicationConfig()->sync();
++    }
++}
++
++bool PanelMirrorManager::isMirror(const Plasma::Containment *containment) const
++{
++    return containment && m_mirrors.contains(const_cast<Plasma::Containment *>(containment));
++}
++
++Plasma::Containment *PanelMirrorManager::masterFor(const Plasma::Containment *mirror) const
++{
++    const auto it = m_mirrors.constFind(const_cast<Plasma::Containment *>(mirror));
++    return it != m_mirrors.constEnd() ? it->master.data() : nullptr;
++}
++
++Plasma::Containment *PanelMirrorManager::groupMaster(const Plasma::Containment *panel) const
++{
++    return isMirror(panel) ? masterFor(panel) : const_cast<Plasma::Containment *>(panel);
++}
++
++QList<Plasma::Containment *> PanelMirrorManager::groupPeers(Plasma::Containment *source) const
++{
++    Plasma::Containment *master = groupMaster(source);
++    if (!master || master->destroyed()) {
++        return {};
++    }
++    PanelView *mv = m_corona->panelView(master);
++    if (!mv || !mv->mirrorOnAllScreens()) {
++        return {};
++    }
++    QList<Plasma::Containment *> peers;
++    if (source != master) {
++        peers << master;
++    }
++    for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++        Plasma::Containment *mirror = it.key();
++        if (it->master == master && mirror != source && !mirror->destroyed()) {
++            peers << mirror;
++        }
++    }
++    return peers;
++}
++
++uint PanelMirrorManager::masterAppletId(const Plasma::Containment *panel, uint appletId) const
++{
++    if (!isMirror(panel)) {
++        return appletId;
++    }
++    const auto it = m_mirrors.constFind(const_cast<Plasma::Containment *>(panel));
++    return it != m_mirrors.constEnd() ? it->appletIdMap.key(appletId, 0) : 0;
++}
++
++uint PanelMirrorManager::peerAppletId(const Plasma::Containment *panel, uint masterId) const
++{
++    if (!isMirror(panel)) {
++        return masterId;
++    }
++    const auto it = m_mirrors.constFind(const_cast<Plasma::Containment *>(panel));
++    return it != m_mirrors.constEnd() ? it->appletIdMap.value(masterId, 0) : 0;
++}
++
++QHash<uint, uint> PanelMirrorManager::buildIdMap(const Plasma::Containment *source, const Plasma::Containment *target) const
++{
++    if (source == target) {
++        return {};
++    }
++    if (!isMirror(source) && isMirror(target)) {
++        const auto it = m_mirrors.constFind(const_cast<Plasma::Containment *>(target));
++        return it != m_mirrors.constEnd() ? it->appletIdMap : QHash<uint, uint>{};
++    }
++    QHash<uint, uint> map;
++    const auto srcIt = m_mirrors.constFind(const_cast<Plasma::Containment *>(source));
++    if (srcIt == m_mirrors.constEnd()) {
++        return map;
++    }
++    const auto dstIt = isMirror(target) ? m_mirrors.constFind(const_cast<Plasma::Containment *>(target)) : m_mirrors.constEnd();
++    if (isMirror(target) && dstIt == m_mirrors.constEnd()) {
++        return map;
++    }
++    for (auto it = srcIt->appletIdMap.constBegin(); it != srcIt->appletIdMap.constEnd(); ++it) {
++        const uint targetId = isMirror(target) ? dstIt->appletIdMap.value(it.key(), 0) : it.key();
++        if (targetId != 0) {
++            map.insert(it.value(), targetId);
++        }
++    }
++    return map;
++}
++
++QObject *PanelMirrorManager::ensureScope(Plasma::Containment *panel)
++{
++    if (QObject *existing = m_syncScopes.value(panel)) {
++        return existing;
++    }
++    auto *scope = new QObject(this);
++    m_syncScopes.insert(panel, scope);
++    connect(panel, &QObject::destroyed, scope, [this, panel, scope]() {
++        if (m_syncScopes.value(panel) == scope) {
++            m_syncScopes.remove(panel);
++        }
++        m_suppressOrderCount.remove(panel);
++        scope->deleteLater();
++    });
++    return scope;
++}
++
++void PanelMirrorManager::decrementOrderSuppress(Plasma::Containment *panel)
++{
++    const auto it = m_suppressOrderCount.find(panel);
++    if (it == m_suppressOrderCount.end()) {
++        return;
++    }
++    if (*it > 1) {
++        --(*it);
++    } else {
++        m_suppressOrderCount.erase(it);
++    }
++}
++
++void PanelMirrorManager::copyAppletConfig(const KSharedConfig::Ptr &appConfig, Plasma::Applet *source, Plasma::Applet *target, bool syncSubApplets)
++{
++    if (source->configScheme()) {
++        source->configScheme()->save();
++    }
++
++    auto *sourceTray = qobject_cast<Plasma::Containment *>(source);
++    auto *targetTray = qobject_cast<Plasma::Containment *>(target);
++    if (sourceTray && targetTray && targetTray->pluginName() == u"org.kde.plasma.systemtray"_s) {
++        KConfigGroup srcTrayCfg = sourceTray->config();
++        KConfigGroup dstTrayCfg = targetTray->config();
++        copyNonAppletSubgroups(srcTrayCfg, dstTrayCfg);
++        copyTopLevelEntries(srcTrayCfg, dstTrayCfg, {u"lastScreen"_s, u"location"_s});
++
++        if (syncSubApplets) {
++            QSet<Plasma::Applet *> matched;
++            for (Plasma::Applet *oldSub : sourceTray->applets()) {
++                if (oldSub->destroyed()) {
++                    continue;
++                }
++                Plasma::Applet *newSub = nullptr;
++                for (Plasma::Applet *candidate : targetTray->applets()) {
++                    if (!candidate->destroyed() && !matched.contains(candidate) && candidate->pluginName() == oldSub->pluginName()) {
++                        newSub = candidate;
++                        break;
++                    }
++                }
++                if (!newSub) {
++                    newSub = targetTray->createApplet(oldSub->pluginName(), {u"org.kde.plasma:force-create"_s});
++                }
++                if (newSub) {
++                    matched.insert(newSub);
++                    copyAppletConfig(appConfig, oldSub, newSub, false);
++                }
++            }
++        }
++
++        if (targetTray->configScheme()) {
++            targetTray->configScheme()->read();
++            Q_EMIT targetTray->configScheme()->configChanged();
++        }
++        targetTray->configChanged();
++        return;
++    }
++
++    KConfigGroup srcCfg = source->config();
++    KConfigGroup dstCfg = target->config();
++    dstCfg.deleteGroup();
++    srcCfg.copyTo(&dstCfg);
++
++    KConfigGroup coronaApplets = appConfig->group(u"Applets"_s);
++    KConfigGroup dstCorona = coronaApplets.group(QString::number(target->id()));
++    dstCorona.deleteGroup();
++    if (coronaApplets.hasGroup(QString::number(source->id()))) {
++        coronaApplets.group(QString::number(source->id())).copyTo(&dstCorona);
++    }
++
++    if (target->configScheme()) {
++        target->configScheme()->read();
++        Q_EMIT target->configScheme()->configChanged();
++    }
++    target->configChanged();
++}
++
++void PanelMirrorManager::remapAppletOrder(Plasma::Containment *source, Plasma::Containment *target, const QHash<uint, uint> &idMap)
++{
++    QString orderStr;
++    if (auto *cfg = source->configuration(); cfg && cfg->contains(u"AppletOrder"_s)) {
++        orderStr = cfg->value(u"AppletOrder"_s).toString();
++    }
++    if (orderStr.isEmpty()) {
++        if (source->configScheme()) {
++            source->configScheme()->save();
++        }
++        orderStr = source->config().group(u"General"_s).readEntry(u"AppletOrder"_s, QString());
++    }
++
++    QSet<uint> targetLiveIds;
++    for (Plasma::Applet *a : target->applets()) {
++        if (!a->destroyed()) {
++            targetLiveIds.insert(a->id());
++        }
++    }
++
++    const QStringList sourceOrder = orderStr.split(u';', Qt::SkipEmptyParts);
++    QStringList targetOrder;
++    QList<int> orderIds;
++    targetOrder.reserve(sourceOrder.size());
++    orderIds.reserve(sourceOrder.size());
++    for (const QString &idStr : sourceOrder) {
++        bool ok = false;
++        const uint sourceId = idStr.toUInt(&ok);
++        if (!ok || !idMap.contains(sourceId)) {
++            continue;
++        }
++        const uint targetId = idMap.value(sourceId);
++        if (targetLiveIds.contains(targetId)) {
++            targetOrder << QString::number(targetId);
++            orderIds << int(targetId);
++        }
++    }
++    target->config().group(u"General"_s).writeEntry(u"AppletOrder"_s, targetOrder.join(u';'));
++    if (target->configScheme()) {
++        target->configScheme()->read();
++        Q_EMIT target->configScheme()->configChanged();
++    }
++    target->configChanged();
++
++    if (!orderIds.isEmpty()) {
++        if (QQuickItem *containmentItem = PlasmaQuick::AppletQuickItem::itemForApplet(target);
++            containmentItem && target->isUiReady() && containmentItem->metaObject()->indexOfMethod("reorderApplets(QVariant)") != -1) {
++            QMetaObject::invokeMethod(containmentItem, "reorderApplets", Q_ARG(QVariant, QVariant::fromValue(orderIds)));
++        }
++    }
++}
++
++void PanelMirrorManager::populateClonedPanel(const KSharedConfig::Ptr &appConfig,
++                                             Plasma::Containment *source,
++                                             Plasma::Containment *target,
++                                             QHash<uint, uint> *idMap)
++{
++    if (source->configScheme()) {
++        source->configScheme()->save();
++    }
++    KConfigGroup srcCfg = source->config();
++    KConfigGroup dstCfg = target->config();
++    copyNonAppletSubgroups(srcCfg, dstCfg);
++
++    QHash<uint, uint> localMap;
++    QHash<uint, uint> &map = idMap ? *idMap : localMap;
++    for (Plasma::Applet *applet : source->applets()) {
++        if (applet->destroyed()) {
++            continue;
++        }
++        if (Plasma::Applet *newApplet = target->createApplet(applet->pluginName())) {
++            map.insert(applet->id(), newApplet->id());
++            copyAppletConfig(appConfig, applet, newApplet, true);
++        }
++    }
++    remapAppletOrder(source, target, map);
++}
++
++bool PanelMirrorManager::hasPanelAt(uint screenId, int location, const Plasma::Containment *exclude, bool nonMirrorOnly) const
++{
++    for (auto it = m_corona->m_panelViews.constBegin(); it != m_corona->m_panelViews.constEnd(); ++it) {
++        const Plasma::Containment *c = it.key();
++        if (c != exclude && !c->destroyed() && c->screen() == screenId && c->location() == location && (!nonMirrorOnly || !isMirror(c))) {
++            return true;
++        }
++    }
++    for (const Plasma::Containment *c : m_corona->m_waitingPanels) {
++        if (c && c != exclude && !c->destroyed() && c->screen() == screenId && c->location() == location && (!nonMirrorOnly || !isMirror(c))) {
++            return true;
++        }
++    }
++    return false;
++}
++
++void PanelMirrorManager::syncViewProperties(PanelView *masterView, PanelView *mirrorView)
++{
++    QScopedValueRollback guard(m_syncing, true);
++    Plasma::Containment *master = masterView->containment();
++    Plasma::Containment *mirror = mirrorView->containment();
++    if (!master || !mirror) {
++        return;
++    }
++
++    mirror->setFormFactor(master->formFactor());
++    mirror->setLocation(master->location());
++    mirrorView->setAlignment(masterView->alignment());
++    mirrorView->setThickness(masterView->thickness());
++    mirrorView->setFloating(masterView->floating());
++    mirrorView->setFloatingApplets(masterView->floatingApplets());
++    mirrorView->setVisibilityMode(masterView->visibilityMode());
++    mirrorView->setOpacityMode(masterView->opacityMode());
++    mirrorView->setLengthMode(masterView->lengthMode());
++
++    if (!mirrorView->screenToFollow()) {
++        return;
++    }
++
++    const int side = mirror->formFactor() == Plasma::Types::Vertical
++        ? mirrorView->screenToFollow()->size().height()
++        : mirrorView->screenToFollow()->size().width();
++    int clampedOffset = qMax(0, masterView->offset());
++    if (masterView->alignment() == Qt::AlignCenter) {
++        clampedOffset = 0;
++    } else {
++        clampedOffset = qBound(0, clampedOffset, qMax(0, side - 10));
++    }
++
++    if (clampedOffset + mirrorView->maximumLength() > side) {
++        mirrorView->setMaximumLength(qMax(10, side - clampedOffset));
++    }
++    mirrorView->setOffset(clampedOffset);
++
++    if (masterView->lengthMode() == PanelView::Custom) {
++        const int maxLen = std::clamp(masterView->maximumLength(), 10, qMax(10, side - clampedOffset));
++        const int minLen = std::clamp(masterView->minimumLength(), 10, maxLen);
++        if (minLen > mirrorView->maximumLength()) {
++            mirrorView->setMaximumLength(maxLen);
++            mirrorView->setMinimumLength(minLen);
++        } else {
++            mirrorView->setMinimumLength(minLen);
++            mirrorView->setMaximumLength(maxLen);
++        }
++    }
++}
++
++void PanelMirrorManager::syncAppletFrom(Plasma::Containment *sourcePanel, Plasma::Applet *sourceApplet)
++{
++    if (m_syncing || m_corona->m_closingDown || sourcePanel->destroyed() || sourceApplet->destroyed()) {
++        return;
++    }
++    const uint masterId = masterAppletId(sourcePanel, sourceApplet->id());
++    if (masterId == 0) {
++        return;
++    }
++    const auto peers = groupPeers(sourcePanel);
++    if (peers.isEmpty()) {
++        return;
++    }
++    const bool syncSubs = (sourceApplet->pluginName() == u"org.kde.plasma.systemtray"_s);
++    QScopedValueRollback guard(m_syncing, true);
++    for (Plasma::Containment *peer : peers) {
++        const uint targetId = peerAppletId(peer, masterId);
++        if (targetId == 0) {
++            continue;
++        }
++        for (Plasma::Applet *targetApplet : peer->applets()) {
++            if (!targetApplet->destroyed() && targetApplet->id() == targetId) {
++                copyAppletConfig(m_corona->applicationConfig(), sourceApplet, targetApplet, syncSubs);
++                break;
++            }
++        }
++    }
++}
++
++void PanelMirrorManager::syncSubAppletFrom(Plasma::Containment *sourcePanel, Plasma::Containment *sourceTray, Plasma::Applet *subApplet)
++{
++    if (m_syncing || m_corona->m_closingDown || sourcePanel->destroyed() || sourceTray->destroyed() || subApplet->destroyed()) {
++        return;
++    }
++    const uint masterTrayId = masterAppletId(sourcePanel, sourceTray->id());
++    if (masterTrayId == 0) {
++        return;
++    }
++    const auto peers = groupPeers(sourcePanel);
++    if (peers.isEmpty()) {
++        return;
++    }
++
++    int targetOccurrence = 0;
++    bool found = false;
++    for (Plasma::Applet *srcSub : sourceTray->applets()) {
++        if (srcSub->destroyed()) {
++            continue;
++        }
++        if (srcSub == subApplet) {
++            found = true;
++            break;
++        }
++        if (srcSub->pluginName() == subApplet->pluginName()) {
++            ++targetOccurrence;
++        }
++    }
++    if (!found) {
++        return;
++    }
++
++    QScopedValueRollback guard(m_syncing, true);
++    for (Plasma::Containment *peer : peers) {
++        const uint targetTrayId = peerAppletId(peer, masterTrayId);
++        if (targetTrayId == 0) {
++            continue;
++        }
++        for (Plasma::Applet *targetApplet : peer->applets()) {
++            auto *targetTray = qobject_cast<Plasma::Containment *>(targetApplet);
++            if (!targetTray || targetTray->destroyed() || targetTray->id() != targetTrayId) {
++                continue;
++            }
++            int occ = 0;
++            for (Plasma::Applet *targetSub : targetTray->applets()) {
++                if (!targetSub->destroyed() && targetSub->pluginName() == subApplet->pluginName()) {
++                    if (occ == targetOccurrence) {
++                        copyAppletConfig(m_corona->applicationConfig(), subApplet, targetSub, false);
++                        break;
++                    }
++                    ++occ;
++                }
++            }
++        }
++    }
++}
++
++void PanelMirrorManager::syncOrderFrom(Plasma::Containment *sourcePanel)
++{
++    if (!sourcePanel || m_syncing || m_corona->m_closingDown || sourcePanel->destroyed()) {
++        return;
++    }
++    const auto peers = groupPeers(sourcePanel);
++    if (peers.isEmpty()) {
++        return;
++    }
++    QScopedValueRollback guard(m_syncing, true);
++    for (Plasma::Containment *peer : peers) {
++        remapAppletOrder(sourcePanel, peer, buildIdMap(sourcePanel, peer));
++    }
++}
++
++void PanelMirrorManager::connectSyncedApplet(Plasma::Containment *panel, Plasma::Applet *applet, QObject *scope)
++{
++    if (!applet || !scope || m_wiredApplets.contains(applet)) {
++        return;
++    }
++    m_wiredApplets.insert(applet);
++    connect(applet, &QObject::destroyed, this, [this, applet]() {
++        m_wiredApplets.remove(applet);
++    });
++    connect(scope, &QObject::destroyed, applet, [this, applet]() {
++        m_wiredApplets.remove(applet);
++    });
++
++    auto onChanged = [this, panel = QPointer{panel}, applet = QPointer{applet}]() {
++        if (panel && applet) {
++            syncAppletFrom(panel, applet);
++        }
++    };
++    if (auto *propMap = applet->configuration()) {
++        connect(propMap, &KConfigPropertyMap::valueChanged, scope, onChanged);
++    }
++    if (auto *scheme = applet->configScheme()) {
++        connect(scheme, &KCoreConfigSkeleton::configChanged, scope, onChanged);
++    }
++
++    if (auto *trayCont = qobject_cast<Plasma::Containment *>(applet)) {
++        auto wireSub = [this, panel = QPointer{panel}, trayCont = QPointer{trayCont}, scope](Plasma::Applet *sub) {
++            if (!sub || m_wiredApplets.contains(sub)) {
++                return;
++            }
++            m_wiredApplets.insert(sub);
++            connect(sub, &QObject::destroyed, this, [this, sub]() {
++                m_wiredApplets.remove(sub);
++            });
++            connect(scope, &QObject::destroyed, sub, [this, sub]() {
++                m_wiredApplets.remove(sub);
++            });
++            auto onSubChanged = [this, panel, trayCont, sub = QPointer{sub}]() {
++                if (panel && trayCont && sub) {
++                    syncSubAppletFrom(panel, trayCont, sub);
++                }
++            };
++            if (auto *subProp = sub->configuration()) {
++                connect(subProp, &KConfigPropertyMap::valueChanged, scope, onSubChanged);
++            }
++            if (auto *subScheme = sub->configScheme()) {
++                connect(subScheme, &KCoreConfigSkeleton::configChanged, scope, onSubChanged);
++            }
++        };
++        connect(trayCont, &Plasma::Containment::appletAdded, scope, wireSub);
++        for (Plasma::Applet *sub : trayCont->applets()) {
++            wireSub(sub);
++        }
++    }
++}
++
++void PanelMirrorManager::propagateAppletAdded(Plasma::Containment *panel, Plasma::Applet *applet)
++{
++    if (!panel || !applet || m_syncing || m_corona->m_closingDown) {
++        return;
++    }
++    QObject *scope = m_syncScopes.value(panel);
++    if (!scope) {
++        return;
++    }
++    connectSyncedApplet(panel, applet, scope);
++    if (masterAppletId(panel, applet->id()) != 0 && !isMirror(panel)) {
++        // Already mapped if Undo triggered destroyedChanged(false) after appletAdded, avoid duplicating
++        bool anyMapped = false;
++        for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++            if (it->master == panel && it->appletIdMap.contains(applet->id())) {
++                anyMapped = true;
++                break;
++            }
++        }
++        if (anyMapped) {
++            return;
++        }
++    } else if (isMirror(panel) && masterAppletId(panel, applet->id()) != 0) {
++        return;
++    }
++
++    const auto peers = groupPeers(panel);
++    if (peers.isEmpty()) {
++        return;
++    }
++    QScopedValueRollback guard(m_syncing, true);
++    Plasma::Containment *master = groupMaster(panel);
++    uint masterId = isMirror(panel) ? 0 : applet->id();
++    QList<QPointer<Plasma::Containment>> headlessPeers;
++
++    for (Plasma::Containment *peer : peers) {
++        const bool qmlManaged = usesLiveQmlOrder(peer);
++        m_suppressOrderCount[peer] = m_suppressOrderCount.value(peer, 0) + 1;
++        if (!qmlManaged) {
++            headlessPeers << peer;
++        }
++        Plasma::Applet *newApplet = peer->createApplet(applet->pluginName());
++        if (!newApplet) {
++            continue;
++        }
++        if (QObject *peerScope = m_syncScopes.value(peer)) {
++            connectSyncedApplet(peer, newApplet, peerScope);
++        }
++        if (peer == master) {
++            masterId = newApplet->id();
++            if (auto it = m_mirrors.find(panel); it != m_mirrors.end()) {
++                it->appletIdMap.insert(masterId, applet->id());
++            }
++        } else if (masterId != 0) {
++            if (auto it = m_mirrors.find(peer); it != m_mirrors.end()) {
++                it->appletIdMap.insert(masterId, newApplet->id());
++            }
++        }
++        copyAppletConfig(m_corona->applicationConfig(), applet, newApplet, true);
++    }
++
++    QTimer::singleShot(0, scope, [this, panel = QPointer{panel}, headlessPeers]() {
++        if (panel && !panel->destroyed() && !usesLiveQmlOrder(panel)) {
++            syncOrderFrom(panel);
++        }
++        for (const QPointer<Plasma::Containment> &peer : headlessPeers) {
++            if (peer) {
++                decrementOrderSuppress(peer);
++            }
++        }
++    });
++}
++
++void PanelMirrorManager::connectSyncedContainment(Plasma::Containment *panel)
++{
++    if (m_syncScopes.value(panel)) {
++        return;
++    }
++    QObject *scope = ensureScope(panel);
++
++    for (Plasma::Applet *applet : panel->applets()) {
++        connectSyncedApplet(panel, applet, scope);
++    }
++
++    if (!isMirror(panel)) {
++        connect(panel, &Plasma::Containment::screenChanged, scope, [this]() {
++            reconcile();
++        });
++        connect(panel, &Plasma::Containment::userConfiguringChanged, scope, [this, master = QPointer{panel}](bool configuring) {
++            if (!master || m_corona->m_closingDown) {
++                return;
++            }
++            for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++                if (it->master == master && !it.key()->destroyed()) {
++                    it.key()->setUserConfiguring(configuring);
++                    if (PanelView *mirrorView = m_corona->panelView(it.key())) {
++                        mirrorView->updateEditModeLabel();
++                    }
++                }
++            }
++        });
++    }
++
++    connect(panel, &Plasma::Containment::appletAdded, scope, [this, panel = QPointer{panel}](Plasma::Applet *applet) {
++        if (panel) {
++            propagateAppletAdded(panel, applet);
++        }
++    });
++
++    connect(panel, &Plasma::Containment::appletRemoved, scope, [this, panel = QPointer{panel}, scope](Plasma::Applet *applet) {
++        if (!panel || !applet) {
++            return;
++        }
++        if (m_removingApplets.remove(applet)) {
++            return;
++        }
++        if (m_syncing || m_corona->m_closingDown) {
++            return;
++        }
++        const auto peers = groupPeers(panel);
++        if (peers.isEmpty()) {
++            return;
++        }
++        const uint masterId = masterAppletId(panel, applet->id());
++        if (isMirror(panel) && masterId != 0) {
++            if (auto it = m_mirrors.find(panel); it != m_mirrors.end()) {
++                it->appletIdMap.remove(masterId);
++            }
++        }
++        if (masterId == 0) {
++            return;
++        }
++
++        connect(applet,
++                &Plasma::Applet::destroyedChanged,
++                scope,
++                [this, panel = QPointer{panel}, applet = QPointer{applet}](bool destroyed) {
++                    if (!destroyed && panel && applet && !panel->destroyed()) {
++                        QTimer::singleShot(0, this, [this, panel, applet]() {
++                            if (panel && applet && !panel->destroyed() && !applet->destroyed()) {
++                                propagateAppletAdded(panel, applet);
++                            }
++                        });
++                    }
++                },
++                Qt::SingleShotConnection);
++
++        QScopedValueRollback guard(m_syncing, true);
++        const KSharedConfig::Ptr coronaCfg = m_corona->config();
++        const KSharedConfig::Ptr appCfg = m_corona->applicationConfig();
++
++        for (Plasma::Containment *peer : peers) {
++            uint targetId = masterId;
++            if (isMirror(peer)) {
++                auto it = m_mirrors.find(peer);
++                targetId = it != m_mirrors.end() ? it->appletIdMap.take(masterId) : 0;
++            }
++            if (targetId == 0) {
++                continue;
++            }
++            for (Plasma::Applet *targetApplet : peer->applets()) {
++                if (!targetApplet->destroyed() && targetApplet->id() == targetId) {
++                    QList<uint> nestedIds;
++                    QList<uint> subIds;
++                    if (auto *nested = qobject_cast<Plasma::Containment *>(targetApplet)) {
++                        nestedIds << nested->id();
++                        for (Plasma::Applet *sub : nested->applets()) {
++                            subIds << sub->id();
++                        }
++                    }
++                    const uint peerId = peer->id();
++                    m_removingApplets.insert(targetApplet);
++                    connect(targetApplet,
++                            &QObject::destroyed,
++                            m_corona,
++                            [this, targetApplet, coronaCfg, appCfg, corona = QPointer{m_corona}, peerId, targetId, nestedIds, subIds]() {
++                                m_removingApplets.remove(targetApplet);
++                                cleanupAppletConfig(coronaCfg, appCfg, peerId, targetId, nestedIds, subIds);
++                                if (corona) {
++                                    corona->requestConfigSync();
++                                    corona->requestApplicationConfigSync();
++                                }
++                            });
++                    targetApplet->deleteLater();
++                    break;
++                }
++            }
++            remapAppletOrder(panel, peer, buildIdMap(panel, peer));
++        }
++        QTimer::singleShot(0, scope, [this, panel]() {
++            if (panel && !panel->destroyed()) {
++                syncOrderFrom(panel);
++            }
++        });
++    });
++
++    auto onOrderChanged = [this, panel = QPointer{panel}]() {
++        if (!panel || m_syncing || m_corona->m_closingDown) {
++            return;
++        }
++        if (m_suppressOrderCount.value(panel, 0) > 0) {
++            decrementOrderSuppress(panel);
++            return;
++        }
++        syncOrderFrom(panel);
++    };
++    if (auto *propMap = panel->configuration()) {
++        connect(propMap, &KConfigPropertyMap::valueChanged, scope, [onOrderChanged](const QString &key) {
++            if (key == u"AppletOrder"_s) {
++                onOrderChanged();
++            }
++        });
++    }
++    if (auto *scheme = panel->configScheme()) {
++        connect(scheme, &KCoreConfigSkeleton::configChanged, scope, onOrderChanged);
++    }
++}
++
++void PanelMirrorManager::connectMasterView(PanelView *masterView)
++{
++    if (!masterView || m_connectedViews.contains(masterView)) {
++        return;
++    }
++    m_connectedViews.insert(masterView);
++    connect(masterView, &QObject::destroyed, this, [this, masterView]() {
++        m_connectedViews.remove(masterView);
++    });
++
++    auto syncAll = [this, masterView = QPointer{masterView}]() {
++        if (!masterView || !masterView->containment() || m_syncing || m_corona->m_closingDown) {
++            return;
++        }
++        for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++            if (it->master == masterView->containment()) {
++                if (PanelView *mirrorView = m_corona->panelView(it.key())) {
++                    syncViewProperties(masterView, mirrorView);
++                }
++            }
++        }
++    };
++
++    connect(masterView, &PanelView::locationChanged, this, [this, masterView = QPointer{masterView}]() {
++        if (!masterView || !masterView->containment() || m_syncing || m_corona->m_closingDown) {
++            return;
++        }
++        reconcile();
++        for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++            if (it->master == masterView->containment()) {
++                if (PanelView *mirrorView = m_corona->panelView(it.key())) {
++                    syncViewProperties(masterView, mirrorView);
++                }
++            }
++        }
++    });
++    connect(masterView, &PanelView::alignmentChanged, this, syncAll);
++    connect(masterView, &PanelView::thicknessChanged, this, syncAll);
++    connect(masterView, &PanelView::floatingChanged, this, syncAll);
++    connect(masterView, &PanelView::floatingAppletsChanged, this, syncAll);
++    connect(masterView, &PanelView::visibilityModeChanged, this, syncAll);
++    connect(masterView, &PanelView::opacityModeChanged, this, syncAll);
++    connect(masterView, &PanelView::lengthModeChanged, this, syncAll);
++    connect(masterView, &PanelView::offsetChanged, this, syncAll);
++    connect(masterView, &PanelView::minimumLengthChanged, this, syncAll);
++    connect(masterView, &PanelView::maximumLengthChanged, this, syncAll);
++}
++
++void PanelMirrorManager::syncViewForMirror(PanelView *mirrorView)
++{
++    if (!mirrorView || !mirrorView->containment()) {
++        return;
++    }
++    if (Plasma::Containment *master = masterFor(mirrorView->containment())) {
++        if (PanelView *masterView = m_corona->panelView(master)) {
++            syncViewProperties(masterView, mirrorView);
++        }
++    }
++}
++
++void PanelMirrorManager::onPanelViewCreated(PanelView *view)
++{
++    Plasma::Containment *cont = view->containment();
++    if (!cont) {
++        return;
++    }
++
++    if (isMirror(cont)) {
++        connectSyncedContainment(cont);
++        if (Plasma::Containment *master = masterFor(cont)) {
++            cont->setUserConfiguring(master->isUserConfiguring());
++        }
++        syncViewForMirror(view);
++        return;
++    }
++
++    if (view->mirrorOnAllScreens()) {
++        connectSyncedContainment(cont);
++        connectMasterView(view);
++    } else {
++        connect(view, &PanelView::locationChanged, this, &PanelMirrorManager::reconcile, Qt::UniqueConnection);
++        connect(cont, &Plasma::Containment::screenChanged, this, &PanelMirrorManager::reconcile, Qt::UniqueConnection);
++    }
++}
++
++void PanelMirrorManager::onContainmentDestroyed(Plasma::Containment *containment)
++{
++    if (isMirror(containment)) {
++        m_mirrors.remove(containment);
++        m_suppressOrderCount.remove(containment);
++        if (QObject *scope = m_syncScopes.take(containment)) {
++            scope->deleteLater();
++        }
++        return;
++    }
++    destroyMirrorsForMaster(containment);
++}
++
++void PanelMirrorManager::destroyMirror(Plasma::Containment *mirror, bool deleteImmediately)
++{
++    if (!mirror) {
++        return;
++    }
++
++    const uint mirrorId = mirror->id();
++    const int screenId = mirror->screen();
++    QList<uint> nestedIds;
++    QList<uint> appletIds;
++    collectContainmentIds(mirror, nestedIds, appletIds);
++
++    PanelView *view = m_corona->m_panelViews.take(mirror);
++    if (view) {
++        view->markClosing();
++        view->disconnect(m_corona);
++    }
++
++    m_mirrors.remove(mirror);
++    m_suppressOrderCount.remove(mirror);
++    if (QObject *scope = m_syncScopes.take(mirror)) {
++        delete scope;
++    }
++    m_corona->m_waitingPanels.removeAll(mirror);
++
++    if (view) {
++        if (deleteImmediately) {
++            delete view;
++        } else {
++            view->deleteLater();
++            if (!m_corona->m_closingDown && !m_corona->m_screenReorderInProgress) {
++                Q_EMIT m_corona->availableScreenRectChanged(screenId);
++            }
++        }
++    }
++
++    const KSharedConfig::Ptr coronaCfg = m_corona->config();
++    const KSharedConfig::Ptr appCfg = m_corona->applicationConfig();
++    if (deleteImmediately) {
++        delete mirror;
++        cleanupContainmentConfig(coronaCfg, appCfg, mirrorId, nestedIds, appletIds, true);
++    } else {
++        connect(mirror, &QObject::destroyed, m_corona, [coronaCfg, appCfg, corona = QPointer{m_corona}, mirrorId, nestedIds, appletIds]() {
++            cleanupContainmentConfig(coronaCfg, appCfg, mirrorId, nestedIds, appletIds, false);
++            if (corona) {
++                corona->requestConfigSync();
++                corona->requestApplicationConfigSync();
++            }
++        });
++        mirror->deleteLater();
++    }
++}
++
++void PanelMirrorManager::destroyMirrorsForMaster(Plasma::Containment *master)
++{
++    QList<Plasma::Containment *> toDestroy;
++    for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++        if (it->master == master) {
++            toDestroy << it.key();
++        }
++    }
++    for (Plasma::Containment *mirror : toDestroy) {
++        destroyMirror(mirror);
++    }
++}
++
++void PanelMirrorManager::destroyAll(bool deleteImmediately)
++{
++    const auto allMirrors = m_mirrors.keys();
++    for (Plasma::Containment *mirror : allMirrors) {
++        destroyMirror(mirror, deleteImmediately);
++    }
++}
++
++void PanelMirrorManager::setMirrored(Plasma::Containment *master, bool mirrored)
++{
++    if (!master || isMirror(master)) {
++        return;
++    }
++    if (!mirrored) {
++        destroyMirrorsForMaster(master);
++        m_suppressOrderCount.remove(master);
++        if (QObject *scope = m_syncScopes.take(master)) {
++            scope->deleteLater();
++        }
++        if (PanelView *mv = m_corona->panelView(master)) {
++            disconnect(mv, nullptr, this, nullptr);
++            m_connectedViews.remove(mv);
++            connect(mv, &PanelView::locationChanged, this, &PanelMirrorManager::reconcile, Qt::UniqueConnection);
++            connect(master, &Plasma::Containment::screenChanged, this, &PanelMirrorManager::reconcile, Qt::UniqueConnection);
++        }
++        return;
++    }
++    disconnect(master, &Plasma::Containment::screenChanged, this, &PanelMirrorManager::reconcile);
++    if (PanelView *mv = m_corona->panelView(master)) {
++        disconnect(mv, &PanelView::locationChanged, this, &PanelMirrorManager::reconcile);
++        connectMasterView(mv);
++    }
++    connectSyncedContainment(master);
++    reconcile();
++}
++
++void PanelMirrorManager::createMirrorOnScreen(Plasma::Containment *master, PanelView *masterView, uint screenId)
++{
++    Q_UNUSED(masterView)
++    QScreen *targetScreen = m_corona->m_screenPool->screenForId(screenId);
++    DesktopView *targetDesktop = m_corona->desktopForScreen(targetScreen);
++    if (!targetScreen || !targetDesktop || !targetDesktop->containment() || !targetDesktop->containment()->isUiReady()) {
++        return;
++    }
++    if (m_corona->immutability() != Plasma::Types::Mutable) {
++        return;
++    }
++
++    Plasma::Containment *mirror = m_corona->createContainment(master->pluginName());
++    if (!mirror) {
++        return;
++    }
++
++    mirror->config().writeEntry(u"mirroredFrom"_s, master->id());
++    if (QAction *removeAction = mirror->internalAction(u"remove"_s)) {
++        removeAction->setVisible(false);
++        removeAction->setEnabled(false);
++    }
++
++    QHash<uint, uint> idMap;
++    populateClonedPanel(m_corona->applicationConfig(), master, mirror, &idMap);
++
++    mirror->setFormFactor(master->formFactor());
++    mirror->setLocation(master->location());
++    mirror->setScreen(screenId);
++
++    m_mirrors.insert(mirror, MirrorEntry{master, idMap});
++    m_suppressOrderCount[mirror] = m_suppressOrderCount.value(mirror, 0) + 1;
++    m_corona->m_waitingPanels << mirror;
++    m_corona->createWaitingPanels();
++
++    QObject *scope = ensureScope(mirror);
++    if (mirror->isUiReady()) {
++        QTimer::singleShot(0, scope, [this, mirror = QPointer{mirror}]() {
++            if (mirror) {
++                decrementOrderSuppress(mirror);
++            }
++        });
++    } else {
++        connect(mirror,
++                &Plasma::Containment::uiReadyChanged,
++                scope,
++                [this, scope, mirror = QPointer{mirror}](bool ready) {
++                    if (ready && mirror) {
++                        QTimer::singleShot(0, scope, [this, mirror]() {
++                            if (mirror) {
++                                decrementOrderSuppress(mirror);
++                            }
++                        });
++                    }
++                },
++                Qt::SingleShotConnection);
++    }
++}
++
++void PanelMirrorManager::reconcile()
++{
++    if (m_corona->m_closingDown || m_reconciling || m_corona->m_screenReorderInProgress || m_syncing) {
++        return;
++    }
++    QScopedValueRollback guard(m_reconciling, true);
++
++    const auto screens = m_corona->m_screenPool->screenOrder();
++    QList<uint> activeScreenIds;
++    activeScreenIds.reserve(screens.size());
++    for (QScreen *s : screens) {
++        if (const auto idOpt = m_corona->m_screenPool->idForScreen(s); idOpt.has_value()) {
++            activeScreenIds << idOpt.value();
++        }
++    }
++
++    // Re-home any waiting mirrored master whose original screen was unplugged
++    if (!activeScreenIds.isEmpty()) {
++        KConfigGroup views(m_corona->applicationConfig(), u"PlasmaViews"_s);
++        const auto waiting = m_corona->m_waitingPanels;
++        for (Plasma::Containment *c : waiting) {
++            if (!c || c->destroyed() || isMirror(c)) {
++                continue;
++            }
++            if (!views.group(u"Panel %1"_s.arg(c->id())).readEntry(u"mirrorOnAllScreens"_s, false)) {
++                continue;
++            }
++            if (activeScreenIds.contains(c->screen())) {
++                continue;
++            }
++            std::optional<uint> targetId;
++            for (uint id : activeScreenIds) {
++                if (!hasPanelAt(id, c->location(), c, true)) {
++                    targetId = id;
++                    break;
++                }
++            }
++            if (!targetId.has_value()) {
++                continue;
++            }
++            for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++                if (it->master == c && it.key()->screen() == *targetId) {
++                    destroyMirror(it.key());
++                    break;
++                }
++            }
++            c->setScreen(*targetId);
++            m_corona->createWaitingPanels();
++        }
++    }
++
++    QList<Plasma::Containment *> masters;
++    for (auto it = m_corona->m_panelViews.constBegin(); it != m_corona->m_panelViews.constEnd(); ++it) {
++        auto *cont = const_cast<Plasma::Containment *>(it.key());
++        if (!cont->destroyed() && !isMirror(cont) && it.value() && it.value()->mirrorOnAllScreens()) {
++            masters << cont;
++        }
++    }
++
++    QList<Plasma::Containment *> staleMirrors;
++    for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++        Plasma::Containment *mirror = it.key();
++        Plasma::Containment *master = it->master;
++        if (!master || master->destroyed() || !masters.contains(master) || !activeScreenIds.contains(mirror->screen())
++            || mirror->screen() == master->screen() || hasPanelAt(mirror->screen(), master->location(), mirror, true)) {
++            staleMirrors << mirror;
++        }
++    }
++    for (Plasma::Containment *mirror : staleMirrors) {
++        destroyMirror(mirror);
++    }
++
++    for (Plasma::Containment *master : masters) {
++        PanelView *masterView = m_corona->panelView(master);
++        if (!masterView) {
++            continue;
++        }
++        connectSyncedContainment(master);
++        connectMasterView(masterView);
++
++        for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++            if (it->master == master) {
++                if (PanelView *mirrorView = m_corona->panelView(it.key())) {
++                    syncViewProperties(masterView, mirrorView);
++                }
++            }
++        }
++
++        for (uint screenId : activeScreenIds) {
++            if (screenId == master->screen() || hasPanelAt(screenId, master->location(), nullptr, false)) {
++                continue;
++            }
++            bool exists = false;
++            for (auto it = m_mirrors.constBegin(); it != m_mirrors.constEnd(); ++it) {
++                if (it->master == master && !it.key()->destroyed() && it.key()->screen() == screenId) {
++                    exists = true;
++                    break;
++                }
++            }
++            if (!exists) {
++                createMirrorOnScreen(master, masterView, screenId);
++            }
++        }
++    }
++}
++
++#include "moc_panelmirrormanager.cpp"

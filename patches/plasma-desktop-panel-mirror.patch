@@ -1,0 +1,101 @@
+diff --git a/containments/panel/LayoutManager.js b/containments/panel/LayoutManager.js
+index c404c6d..2d286f8 100644
+--- a/containments/panel/LayoutManager.js
++++ b/containments/panel/LayoutManager.js
+@@ -97,17 +97,27 @@ function reorderApplets(order) {
+     let containerById = {};
+ 
+     for (let i = 0; i < appletsModel.count; ++i) {
+-        let container = appletsModel.get(i).applet.parent;
++        const item = appletsModel.get(i).applet;
++        const container = item?.parent;
++        if (!container?.applet?.Plasmoid) {
++            continue;
++        }
+         containerById[container.applet.Plasmoid.id] = container
+     }
+ 
+     let i = 0;
++    let moved = false;
+     order.forEach((appletId) => {
+         if (appletId in containerById) {
+-            move(containerById[appletId], i);
++            if (move(containerById[appletId], i, true)) {
++                moved = true;
++            }
++            ++i;
+         }
+-        ++i;
+     });
++    if (moved) {
++        save();
++    }
+ }
+ 
+ function childAtCoordinates(x, y) {
+@@ -159,15 +169,18 @@ function updateMargins() {
+     }
+ }
+ 
+-function move(applet, end) {
++function move(applet, end, skipSave = false) {
+     var start = applet.index
+     var target = end - (start < end)
+-    if (start == target) return;
++    if (start == target) return false;
+     // Setting oldX,oldY allows for position animations
+     for (let i = Math.min(start, end); i <= Math.max(start, end-1); i++) {
+         let el = layout.children[i]
+         el.oldX = el.x, el.oldY = el.y
+     }
+     appletsModel.move(start, target, 1)
+-    save()
++    if (!skipSave) {
++        save()
++    }
++    return true
+ }
+diff --git a/desktoppackage/contents/configuration/PanelConfiguration.qml b/desktoppackage/contents/configuration/PanelConfiguration.qml
+index 3ab75b0..65c89b2 100644
+--- a/desktoppackage/contents/configuration/PanelConfiguration.qml
++++ b/desktoppackage/contents/configuration/PanelConfiguration.qml
+@@ -29,6 +29,9 @@ ColumnLayout {
+     property bool vertical: (panel.location === PlasmaCore.Types.LeftEdge || panel.location === PlasmaCore.Types.RightEdge)
+ 
+     readonly property int headingLevel: 2
++    readonly property bool hasMultipleScreens: Application.screens.length > 1
++    onHasMultipleScreensChanged: if (hasMultipleScreens) showMirrorAllScreens = true
++    property bool showMirrorAllScreens: hasMultipleScreens || panel.mirrorOnAllScreens
+ 
+     property Item panelRuler: Ruler {
+         id: ruler
+@@ -624,7 +627,6 @@ ColumnLayout {
+         Layout.alignment: Qt.AlignHCenter
+         rowSpacing: Kirigami.Units.largeSpacing
+         columnSpacing: Kirigami.Units.largeSpacing
+-        rows: 2
+         columns: 2
+ 
+         PC3.Label {
+@@ -684,6 +686,21 @@ ColumnLayout {
+                 plasmoid.globalShortcut = button.keySequence
+             }
+         }
++
++        Item {
++            visible: dialogRoot.showMirrorAllScreens
++        }
++        PC3.CheckBox {
++            id: mirrorAllScreensCheckBox
++            visible: dialogRoot.showMirrorAllScreens
++            text: i18ndc("plasma_shell_org.kde.plasma.desktop", "@option:check", "Show on all screens")
++            checked: panel.mirrorOnAllScreens
++            onToggled: {
++                const next = checked
++                checked = Qt.binding(() => panel.mirrorOnAllScreens)
++                panel.mirrorOnAllScreens = next
++            }
++        }
+     }
+ 
+     PlasmaExtras.PlasmoidHeading {

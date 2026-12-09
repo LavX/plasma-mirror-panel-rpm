@@ -1,0 +1,3 @@
+_pages_out/
+*.rpm
+!.gitignore
