@@ -52,7 +52,7 @@ flowchart LR
   E --> F["Regular dnf upgrade on host"]
 ```
 
-A scheduled GitHub Actions workflow checks Fedora's `updates-source` and `fedora-source` repositories every day against the live [manifest.json](https://lavx.github.io/plasma-mirror-panel-rpm/manifest.json). When Fedora ships a new `plasma-workspace` or `plasma-desktop` release, parallel `fedora:45` containers rebuild both SRPMs with `ccache`, apply [patches/](patches/), and set `Release` to `<base>.<rev>.mirror.fc45`. Because `/etc/yum.repos.d/lavx-plasma-mirror.repo` configures `priority=50`, standard `dnf upgrade` picks up patched builds once published without racing stock Fedora mirrors.
+A scheduled GitHub Actions workflow checks Fedora's `updates-source` and `fedora-source` repositories every day against the live [manifest.json](https://lavx.github.io/plasma-mirror-panel-rpm/fedora/45/x86_64/manifest.json). When Fedora ships a new `plasma-workspace` or `plasma-desktop` release, parallel `fedora:45` containers rebuild both SRPMs with `ccache`, apply [patches/](patches/), and set `Release` to `<base>.<rev>.mirror.fc45`. Because `/etc/yum.repos.d/lavx-plasma-mirror.repo` configures `priority=50`, standard `dnf upgrade` picks up patched builds once published without racing stock Fedora mirrors.
 
 ## Security and GPG Verification
 
