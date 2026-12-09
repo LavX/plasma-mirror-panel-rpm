@@ -2,10 +2,14 @@
 
 [![Build Fedora 45 RPMs](https://github.com/LavX/plasma-mirror-panel-rpm/actions/workflows/build-fedora-rpms.yml/badge.svg)](https://github.com/LavX/plasma-mirror-panel-rpm/actions/workflows/build-fedora-rpms.yml)
 ![Fedora 45 x86_64](https://img.shields.io/badge/Fedora_45-x86__64-51A2DA?style=flat-square&logo=fedora&logoColor=white)
-![KDE Plasma 6.8](https://img.shields.io/badge/KDE_Plasma-6.8-1D99F3?style=flat-square&logo=kdeplasma&logoColor=white)
+![KDE Plasma 6](https://img.shields.io/badge/KDE_Plasma-6-1D99F3?style=flat-square&logo=kdeplasma&logoColor=white)
 [![GPG-Signed DNF Repo](https://img.shields.io/badge/DNF_Repo-GPG_Signed-2EA043?style=flat-square)](https://lavx.github.io/plasma-mirror-panel-rpm/)
 
 KDE Plasma tracks every panel per monitor, so multi-screen setups cannot keep a single shared panel across displays ([KDE Bug 446654](https://bugs.kde.org/show_bug.cgi?id=446654)). This repository patches `plasma-workspace` and `plasma-desktop` to add an opt-in **Show on all screens** toggle in Panel Settings and publishes automated, GPG-signed Fedora 45 (`x86_64`) RPMs via GitHub Pages.
+
+## Demo
+
+![Activating Show on all screens and automatically adding the panel when a new monitor is attached](docs/mirror-demo.webp)
 
 ## Before and After
 
@@ -33,7 +37,7 @@ Toggling **Show on all screens** creates live mirror panels on every connected d
 - **Bidirectional widget sync:** Add, remove, reorder, or configure any widget, including System Tray applets, from any mirrored monitor. Changes propagate to the master panel and all other mirrors.
 - **Geometry and appearance sync:** Edge placement, alignment, thickness, length mode, floating style, opacity, and auto-hide visibility stay matched across screens, with per-screen clamping on mixed-resolution monitors.
 - **Collision suppression:** Existing non-mirror panels occupying the same edge on secondary screens hide automatically while mirroring is active, and return intact when mirroring is turned off or moved to another edge.
-- **Hotplug and undo safety:** Connecting a new monitor spawns a matching mirror immediately. Unplugging the primary monitor promotes the next remaining mirror cleanly, and undoing a panel deletion restores all widgets.
+- **Automatic panel on new monitors:** Plugging in a brand-new display creates the mirrored panel on it automatically without manual setup, matching Windows taskbar behavior. Unplugging the primary monitor promotes the next remaining mirror cleanly, and undoing a panel deletion restores all widgets.
 - **Clean configuration state:** Mirror views remain transient in memory and do not duplicate `[PlasmaViews]` entries inside `plasma-org.kde.plasma.desktop-appletsrc`.
 - **Desktop scripting support:** Exposes `panel.mirrorOnAllScreens` (boolean) to Plasma layout scripts.
 
@@ -68,7 +72,7 @@ systemctl --user restart plasma-plasmashell.service
 
 ## Using the Patches on Other Distributions
 
-Both patches target KDE Plasma 6.8 and live in [patches/](patches/):
+Both patches target KDE Plasma 6 and live in [patches/](patches/):
 
 - [patches/plasma-workspace-panel-mirror.patch](patches/plasma-workspace-panel-mirror.patch)
 - [patches/plasma-desktop-panel-mirror.patch](patches/plasma-desktop-panel-mirror.patch)
